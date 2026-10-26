@@ -1761,7 +1761,8 @@ namely `bank_io_memory`. The template can be instantiated when implementing the
 Bank objects contain an implementation of `io_memory` that
 inherits this template.
 */
-template bank_io_memory is implement {
+template bank_io_memory is (implement, _bank_io_memory) {}
+template _bank_io_memory {
     param bank;
 
     method operation(generic_transaction_t *mem_op,
@@ -1778,7 +1779,8 @@ template bank_io_memory is implement {
     }
 }
 
-template bank_transaction is implement {
+template bank_transaction is (implement, _bank_transaction) {}
+template _bank_transaction {
     param bank;
 
     method issue(transaction_t *transaction, uint64 addr) -> (exception_type_t) {
@@ -2735,120 +2737,9 @@ template bank is (object, shown_desc) {
     // production code.
     param _provide_register_view default true;
     #if (_provide_register_view) {
-        implement register_view {
-            method description() -> (const char *) {
-                // TODO: it would make sense to return NULL for no desc, but
-                // iface docs doesn't explicitly specify whether this is
-                // allowed.
-                return bank.shown_desc == NULL ? "" : bank.shown_desc;
-            }
-            method big_endian_bitorder() -> (bool) {
-                return bank.be_bitorder;
-            }
-            method number_of_registers() -> (uint32) {
-                return _num_registers();
-            }
-            method register_info(uint32 reg) -> (attr_value_t) {
-                local register r;
-                try {
-                    r = bank._get_register(reg);
-                } catch {
-                    return SIM_make_attr_nil();
-                }
-
-                local attr_value_t fields = SIM_alloc_attr_list(
-                    r._num_fields());
-
-                local uint32 idx = 0;
-                foreach f in (r.fields) {
-                    local attr_value_t elem = SIM_make_attr_list(
-                        4,
-                        SIM_make_attr_string(
-                            f._qname() + strlen(r._qname()) + 1),
-                        // TODO: NULL should give a nil value
-                        SIM_make_attr_string(f.shown_desc == NULL ? ""
-                                             : f.shown_desc),
-                        SIM_make_attr_uint64(f.lsb),
-                        SIM_make_attr_uint64(f.lsb + f.bitsize - 1));
-                    SIM_attr_list_set_item(&fields, idx, elem);
-                    idx++;
-                }
-
-                local attr_value_t ret;
-                ret = SIM_make_attr_list(
-                    6,
-                    SIM_make_attr_string(
-                        r._qname() + strlen(bank._qname()) + 1),
-                    // TODO: NULL should give a nil value
-                    SIM_make_attr_string(r.shown_desc == NULL ? ""
-                                         : r.shown_desc),
-                    SIM_make_attr_uint64(r._size()),
-                    SIM_make_attr_uint64(r.offset),
-                    fields,
-                    SIM_make_attr_boolean(
-                        byte_order == "big-endian" #? true #: false));
-
-                return ret;
-            }
-            method get_register_value(uint32 reg) -> (uint64) {
-                local register r;
-                try {
-                    r = bank._get_register(reg);
-                } catch {
-                    return 0;
-                }
-
-                return r.get();
-            }
-            method set_register_value(uint32 reg, uint64 val) {
-                local register r;
-                try {
-                    r = bank._get_register(reg);
-                } catch {
-                    return;
-                }
-
-                r.set(val);
-            }
-        }
-
-        implement register_view_read_only {
-            method is_read_only(uint32 reg) -> (bool) {
-                local register r;
-                try {
-                    r = bank._get_register(reg);
-                } catch {
-                    return false;
-                }
-
-                return r._is_read_only;
-            }
-        }
-
-        implement register_view_catalog {
-            method register_names() -> (attr_value_t) {
-                local (const register *table, uint64 table_size)
-                    = _reginfo_table();
-                local attr_value_t ret = SIM_alloc_attr_list(table_size);
-                local size_t bank_prefix_len = strlen(bank._qname()) + 1;
-                for (local int i = 0; i < table_size; i++) {
-                    SIM_attr_list_set_item(
-                        &ret, i, SIM_make_attr_string(
-                            table[i]._qname() + bank_prefix_len));
-                }
-                return ret;
-            }
-            method register_offsets() -> (attr_value_t) {
-                local (const register *table, uint64 table_size)
-                    = _reginfo_table();
-                local attr_value_t ret = SIM_alloc_attr_list(table_size);
-                for (local int i = 0; i < table_size; i++) {
-                    SIM_attr_list_set_item(
-                        &ret, i, SIM_make_attr_uint64(table[i].offset));
-                }
-                return ret;
-            }
-        }
+        implement register_view is _default_register_view;
+        implement register_view_read_only is _default_register_view_read_only;
+        implement register_view_catalog is _default_register_view_catalog;
     }
 
     // TODO: we should implement int_register automatically; define a dummy
@@ -2951,6 +2842,452 @@ in each bank {
             return Sim_PE_IO_Not_Taken;
         }
     }
+}
+
+template _default_register_view {
+    method description() -> (const char *) {
+        // TODO: it would make sense to return NULL for no desc, but
+        // iface docs doesn't explicitly specify whether this is
+        // allowed.
+        return bank.shown_desc == NULL ? "" : bank.shown_desc;
+    }
+    method big_endian_bitorder() -> (bool) {
+        return bank.be_bitorder;
+    }
+    method number_of_registers() -> (uint32) {
+        return _num_registers();
+    }
+    method register_info(uint32 reg) -> (attr_value_t) {
+        local register r;
+        try {
+            r = bank._get_register(reg);
+        } catch {
+            return SIM_make_attr_nil();
+        }
+
+        local attr_value_t fields = SIM_alloc_attr_list(
+            r._num_fields());
+
+        local uint32 idx = 0;
+        foreach f in (r.fields) {
+            local attr_value_t elem = SIM_make_attr_list(
+                4,
+                SIM_make_attr_string(
+                    f._qname() + strlen(r._qname()) + 1),
+                // TODO: NULL should give a nil value
+                SIM_make_attr_string(f.shown_desc == NULL ? ""
+                                        : f.shown_desc),
+                SIM_make_attr_uint64(f.lsb),
+                SIM_make_attr_uint64(f.lsb + f.bitsize - 1));
+            SIM_attr_list_set_item(&fields, idx, elem);
+            idx++;
+        }
+
+        local attr_value_t ret;
+        ret = SIM_make_attr_list(
+            6,
+            SIM_make_attr_string(
+                r._qname() + strlen(bank._qname()) + 1),
+            // TODO: NULL should give a nil value
+            SIM_make_attr_string(r.shown_desc == NULL ? ""
+                                    : r.shown_desc),
+            SIM_make_attr_uint64(r._size()),
+            SIM_make_attr_uint64(r.offset),
+            fields,
+            SIM_make_attr_boolean(
+                byte_order == "big-endian" #? true #: false));
+
+        return ret;
+    }
+    method get_register_value(uint32 reg) -> (uint64) {
+        local register r;
+        try {
+            r = bank._get_register(reg);
+        } catch {
+            return 0;
+        }
+
+        return r.get();
+    }
+    method set_register_value(uint32 reg, uint64 val) {
+        local register r;
+        try {
+            r = bank._get_register(reg);
+        } catch {
+            return;
+        }
+
+        r.set(val);
+    }
+}
+
+template _default_register_view_read_only {
+    method is_read_only(uint32 reg) -> (bool) {
+        local register r;
+        try {
+            r = bank._get_register(reg);
+        } catch {
+            return false;
+        }
+
+        return r._is_read_only;
+    }
+}
+
+template _default_register_view_catalog {
+    method register_names() -> (attr_value_t) {
+        local (const register *table, uint64 table_size)
+            = _reginfo_table();
+        local attr_value_t ret = SIM_alloc_attr_list(table_size);
+        local size_t bank_prefix_len = strlen(bank._qname()) + 1;
+        for (local int i = 0; i < table_size; i++) {
+            SIM_attr_list_set_item(
+                &ret, i, SIM_make_attr_string(
+                    table[i]._qname() + bank_prefix_len));
+        }
+        return ret;
+    }
+    method register_offsets() -> (attr_value_t) {
+        local (const register *table, uint64 table_size)
+            = _reginfo_table();
+        local attr_value_t ret = SIM_alloc_attr_list(table_size);
+        for (local int i = 0; i < table_size; i++) {
+            SIM_attr_list_set_item(
+                &ret, i, SIM_make_attr_uint64(table[i].offset));
+        }
+        return ret;
+    }
+}
+
+header %{
+
+typedef struct {
+    const char *name;
+    const char *desc;
+    uint8 lsb, msb;
+} dml_register_view_field_t;
+
+typedef struct {
+    const char *name;
+    const char *desc;
+    uint64 offset;
+    uint8 size;
+    bool read_only;
+    uint8 num_fields;
+    const dml_register_view_field_t *fields;
+} dml_register_view_reg_t;
+
+typedef struct {
+    const dml_register_view_reg_t *regs;
+    uint64 num_regs;
+} dml_custom_register_view_t;
+
+%}
+
+extern typedef struct {
+    const char *name;
+    const char *desc;
+    uint8      lsb;
+    uint8      msb;
+} dml_register_view_field_t;
+
+extern typedef struct {
+    const char *name;
+    const char *desc;
+    uint64     offset;
+    uint8      size;
+    bool       read_only;
+    uint8      num_fields;
+    const dml_register_view_field_t *fields;
+} dml_register_view_reg_t;
+
+extern typedef struct {
+    const dml_register_view_reg_t *regs;
+    uint32 num_regs;
+} dml_custom_register_view_t;
+
+template _custom_register_view_cache_manager is (init, post_init, destroy) {
+    param _bank : custom_register_view;
+    param _bank = cast(bank, custom_register_view);
+
+    shared method init() {
+        _bank.cached_register_view = {
+            NULL, SIM_make_attr_nil(), SIM_make_attr_nil() };
+    }
+
+    shared method post_init() {
+        _bank.register_view_ensure_constructed();
+    }
+
+    shared method destroy() {
+        _bank.register_view_invalidate();
+    }
+}
+
+/**
+## Templates for banks
+
+### custom_register_view
+
+*/
+template custom_register_view is bank {
+    param _provide_register_view = false;
+
+    group _dml_reg_view_implements {
+        group register_view is _default_register_view;
+        group register_view_read_only is _default_register_view_read_only;
+        group register_view_catalog is _default_register_view_catalog;
+        #if (mappable) {
+            #if (use_io_memory) {
+                group io_memory is _bank_io_memory {
+                    param bank = parent.parent;
+                }
+            } #else {
+                group transaction is _bank_transaction {
+                    param bank = parent.parent;
+                }
+            }
+        }
+    }
+
+    session struct {
+        attr_value_t *regs;
+        attr_value_t *is_read_only;
+        attr_value_t names;
+        attr_value_t offsets;
+    } cached_register_view;
+
+    group _custom_register_view_cache_manager
+        is _custom_register_view_cache_manager;
+
+    shared method register_view_description() -> (const char *) default {
+        // TODO: it would make sense to return NULL for no desc, but
+        // iface docs doesn't explicitly specify whether this is
+        // allowed.
+        return this.shown_desc == NULL ? "" : this.shown_desc;
+    }
+
+    shared method register_view_get_register_value(
+        uint32 idx, const dml_register_view_reg_t *reg) -> (uint64) default {
+        return this.get(reg->offset, reg->size);
+    }
+
+    shared method register_view_set_register_value(
+        uint32 idx, const dml_register_view_reg_t *reg, uint64 val) default {
+        this.set(reg->offset, reg->size, val);
+    }
+
+    shared method register_view_invalidate() {
+        if (cached_register_view.regs) {
+            for (local uint32 i = 0; i < cached_register_view.num_regs; i++) {
+                SIM_attr_free(&cached_register_view.regs[i]);
+            }
+        }
+        delete cached_register_view.regs;
+        delete cached_register_view.is_read_only;
+        cached_register_view.regs = NULL;
+        SIM_attr_free(&cached_register_view.names);
+        SIM_attr_free(&cached_register_view.offsets);
+    }
+
+    shared method register_view_ensure_constructed() {
+        if (SIM_attr_is_nil(cached_register_view.names)) {
+            calculate_register_view();
+        }
+    }
+
+    shared method _register_view_num_regs() -> (uint32) {
+        register_view_ensure_constructed();
+        return SIM_attr_list_size(cached_register_view.names);
+    }
+
+    shared method _reg_spec_from_idx(dml_register_view_field_t *field_buf,
+                                     uint32 idx) -> (dml_register_view_reg_t) {
+        register_view_ensure_constructed();
+
+        assert idx < _register_view_num_regs();
+
+        local attr_value_t *reg_attr = SIM_attr_list(
+            cached_register_view.regs[idx]);
+
+        local uint32 num_fields = SIM_attr_list_size(reg_attr[4]);
+        local attr_value_t *field_attrs = SIM_attr_list(reg_attr[4]);
+        for (local uint32 i = 0; i < num_fields; i++) {
+            local attr_value_t *field_attr = SIM_attr_list(field_attrs[i]);
+            field_buf[i] = {
+                SIM_attr_string(field_attr[0]),
+                SIM_attr_string(field_attr[1]),
+                SIM_attr_uint64(field_attr[2]),
+                SIM_attr_uint64(field_attr[3]),
+            };
+        }
+        return {
+            SIM_attr_string(reg_attr[0]), // name
+            SIM_attr_string(reg_attr[1]), // desc
+            SIM_attr_uint64(reg_attr[3]), // offset
+            SIM_attr_uint64(reg_attr[2]), // size
+            cached_register_view.is_read_only[idx],
+            num_fields,
+            field_buf,
+        };
+    }
+
+    shared method register_view_construct(dml_custom_register_view_t spec) {
+        assert SIM_attr_is_nil(cached_register_view.names);
+
+        local attr_value_t *regs = new attr_value_t[spec.num_regs];
+        local attr_value_t *is_read_only = new bool[spec.num_regs];
+        local attr_value_t reg_names = SIM_alloc_attr_list(spec.num_regs);
+        local attr_value_t reg_offsets = SIM_alloc_attr_list(spec.num_regs);
+        for (local uint32 i = 0; i < spec.num_regs; i++) {
+            local const dml_register_view_reg_t *reg_spec = &spec.regs[i];
+
+            local attr_value_t fields = SIM_alloc_attr_list(
+                reg_spec->num_fields);
+
+            for (local uint32 j = 0; j < reg_spec->num_fields; j++) {
+                local const dml_register_view_field_t *field_spec =
+                    &reg_spec->fields[j];
+                assert field_spec->name;
+
+                local attr_value_t elem = SIM_make_attr_list(
+                    4,
+                    SIM_make_attr_string(field_spec->name),
+                    SIM_make_attr_string(field_spec->desc
+                                         ? field_spec->desc : ""),
+                    SIM_make_attr_uint64(field_spec->lsb),
+                    SIM_make_attr_uint64(field_spec->msb));
+
+                SIM_attr_list_set_item(&fields, j, elem);
+            }
+
+            assert reg_spec->name;
+            regs[i] = SIM_make_attr_list(
+                6,
+                SIM_make_attr_string(reg_spec->name),
+                SIM_make_attr_string(reg_spec->desc ? reg_spec->desc : ""),
+                SIM_make_attr_uint64(reg_spec->size),
+                SIM_make_attr_uint64(reg_spec->offset),
+                fields,
+                SIM_make_attr_boolean(byte_order == "big-endian"
+                                      #? true #: false));
+
+            is_read_only[i] = reg_spec->is_read_only;
+
+            SIM_attr_list_set_item(&reg_names, i,
+                SIM_make_attr_string(reg_spec->name));
+            SIM_attr_list_set_item(&reg_offsets, i,
+                SIM_make_attr_uint64(reg_spec->offset));
+
+        }
+
+        cached_register_view = {
+            regs,
+            is_read_only,
+            reg_names,
+            reg_offsets,
+        };
+    }
+
+    shared method calculate_register_view();
+
+    implement register_view {
+        method description() -> (const char *) {
+            return bank.register_view_description();
+        }
+
+        method big_endian_bitorder() -> (bool) {
+            return bank.be_bitorder;
+        }
+
+        method number_of_registers() -> (uint32) {
+            return bank._register_view_num_regs();
+        }
+
+        method register_info(uint32 idx) -> (attr_value_t) {
+            bank.register_view_ensure_constructed();
+            if (idx >= number_of_registers()) {
+                return SIM_make_attr_nil();
+            }
+            return SIM_attr_copy(bank.cached_register_view.regs[idx]);
+        }
+
+        method get_register_value(uint32 idx) -> (uint64) {
+            bank.register_view_ensure_constructed();
+            if (idx >= number_of_registers()) {
+                log spec_viol, 2 then 3:
+                    "register_view.get_register_value queried with OoB index";
+                return 0;
+            }
+            local dml_register_view_field_t field_buf[64];
+            local dml_register_view_reg_t reg =
+                bank._reg_spec_from_idx(field_buf, idx);
+            return bank.register_view_get_register_value(idx, &reg);
+        }
+
+        method set_register_value(uint32 idx, uint64 val) {
+            bank.register_view_ensure_constructed();
+            if (idx >= number_of_registers()) {
+                log spec_viol, 2 then 3:
+                    "register_view.set_register_value queried with OoB index";
+                return;
+            }
+            local dml_register_view_field_t field_buf[64];
+            local dml_register_view_reg_t reg =
+                bank._reg_spec_from_idx(field_buf, idx);
+            bank.register_view_set_register_value(idx, &reg, val);
+        }
+    }
+
+    implement register_view_read_only {
+        method is_read_only(uint32 reg) -> (bool) {
+            bank.register_view_ensure_constructed();
+            if (reg >= bank._register_view_num_regs()) {
+                log spec_viol, 2 then 3: "register_view_read_only.is_read_only"
+                                       + " queried with OoB index";
+                return false;
+            }
+            return bank.cached_register_view.is_read_only[reg];
+        }
+    }
+
+    implement register_view_catalog {
+        method register_names() -> (attr_value_t) {
+            bank.register_view_ensure_constructed();
+            return SIM_attr_copy(bank.cached_register_view.names);
+        }
+
+        method register_offsets() -> (attr_value_t) {
+            bank.register_view_ensure_constructed();
+            return SIM_attr_copy(bank.cached_register_view.offsets);
+        }
+    }
+}
+
+template register_view_metadata_attr is attribute {
+    param _bank : custom_register_view_metadata;
+    param _bank = cast(bank, custom_register_view_metadata);
+
+    shared method set_attribute(attr_value_t value) -> (set_error_t) default {
+        local set_error_t err = default(value);
+        if (err == Sim_Set_Ok)
+            _bank.register_view_invalidate();
+        return err;
+    }
+
+}
+
+template custom_register_view_metadata is custom_register_view {
+    shared method calculate_register_view() {
+        calculate_register_view_with_metadata(register_view_metadata.val_ptr);
+    }
+
+    shared method calculate_register_view_with_metadata(const void *metadata);
+
+    param _register_view_metadata : register_view_matadata_attr;
+    param _register_view_metadata = cast(register_view_metadata,
+                                         register_view_matadata_attr);
+    attribute register_view_metadata is register_view_matadata_attr;
 }
 
 /**

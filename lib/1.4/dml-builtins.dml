@@ -4273,6 +4273,11 @@ template _qname {
         return _DML_get_qname(cast(&ref, _traitref_t *)->id, _id_infos,
                               &_qname_cache, dev.name);
     }
+    shared independent method _qname_buffer(char *buf, size_t buf_size) {
+        local char *qname = _DML_get_qname_alloc(
+            cast(&ref, _traitref_t *)->id, _id_infos, &_qname_cache, dev.name);
+        snprintf(buf, buf_size, "%s", qname);
+    }
 }
 
 template _read_field is (read_field, _lsb, _bitsize) {}

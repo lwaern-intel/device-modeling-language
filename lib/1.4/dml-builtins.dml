@@ -54,6 +54,11 @@ extern void *memcpy(void *dest, const void *src, size_t n);
 extern const atom_t ATOM_LIST_END;
 
 
+extern void VADD(...);
+extern void *VVEC(...);
+extern void VFREE(...);
+extern int VLEN(...);
+
 extern char *_DML_describe_uint64_event(const char *base, uint64 data);
 
 extern attr_value_t VT_get_port_interfaces(conf_class_t *cls);
@@ -2964,23 +2969,18 @@ header %{
 typedef struct {
     const char *name;
     const char *desc;
-    uint8 lsb, msb;
-} dml_register_view_field_t;
+    uint8      lsb;
+    uint8      msb;
+} dml_register_view_field_def_t;
 
 typedef struct {
     const char *name;
     const char *desc;
-    uint64 offset;
-    uint8 size;
-    bool read_only;
-    uint8 num_fields;
-    const dml_register_view_field_t *fields;
-} dml_register_view_reg_t;
-
-typedef struct {
-    const dml_register_view_reg_t *regs;
-    uint64 num_regs;
-} dml_custom_register_view_t;
+    uint64     offset;
+    uint8      size;
+    uint8      num_fields;
+    const dml_register_view_field_def_t *fields;
+} dml_register_view_reg_def_t;
 
 %}
 
@@ -3001,91 +3001,251 @@ extern typedef struct {
     // Member for aux/traitref/register/...something?
 } dml_register_view_reg_def_t;
 
-// Can be augmented with e.g. field_bits. For now just the same
+// TODO: Can be augmented with e.g. field_bits. For now just the same
 typedef dml_register_view_reg_def_t register_view_reg_t;
-// Can be augmented with... I dunno
+// TODO: Can be augmented with... I dunno
 typedef dml_register_view_field_def_t register_view_field_t;
 
 /**
 ## Templates for banks
+This section lists templates that are specific for `bank` objects.
 
-### custom_register_view
+### custom\_register\_view
 
-*/
-/*
-SIM_INTERFACE(register_view_via_transaction) {
-        // Require bank_regs etc. to constantly double-check this.
-        // Or not...?
-        uint64 (*layout_id)(conf_object_t *NOTNULL obj, transaction_t *t);
+Allows a bank to explicitly specify the set of registers and fields that it
+reports to exist through the `register_view` family of interfaces, leveraged
+by Simics CLI commands like `print-device-regs` and the `bank_regs` method
+of the `dev_util` Python module. This replaces the default implementation of
+these interfaces, which reports every register object of the bank together with
+its fields.
 
-        // Could make this get_register_accessability_bits, and either a uint128_t
-        // or a struct.
-        // But what about Python wrappings...?
-        uint64 (*get_register_writable_bits)(conf_object_t *NOTNULL obj,
-                uint64 layout, unsigned reg, transaction_t *t);
-        uint64 (*get_register_readable_bits)(conf_object_t *NOTNULL obj,
-                uint64 layout, unsigned reg, transaction_t *t);
-        // And should existence be seperate from accessability?
-        bool (*register_present)(conf_object_t *NOTNULL obj,
-                                 uint64 layout, unsigned reg,
-                                 transaction_t *t);
+The set of registers is constructed once, during object initialization, and
+does not change after that. Each register is identified by its *index*, which
+is given by the order in which registers are added during construction,
+starting from 0.
 
-        // OR:
-        // int (*get_register_accessability)(conf_object_t *NOTNULL obj,
-        //   unsigned reg, transaction_t *t);
-        // where the return value is a 2-bit value indicating register-level
-        // accessability:
-        // 00 = not accessible, 01 = readable, 10 = writable, 11 = read/write
+Within that set, registers may be reported differently depending on how the
+bank is accessed: for a given access, the bank may specify which registers
+are present, and which of their bits are readable and writable. The access
+is described by a `transaction_t *` argument. This argument is NULL when the
+request is not associated with any particular access, which is always the
+case for requests made through the `register_view`, `register_view_read_only`
+and `register_view_catalog` interfaces.
 
-        // Do we need this?
-        // YES, since all these depend on the layout, and we open the door
-        // for layout to be driven by the transaction.
-        // AT THE SAME TIME THOUGH, they should all remain CONSISTENT for
-        // a given layout ID. Except maybe register_info().
-        // Does mean we could replace transaction_t* with layout id...
-        // That has some zany implications however... Pros and cons. Hmm.
-        // Layout id is probably preferable.
-        // I'm going with it.
-        attr_value_t (*register_info)(conf_object_t *NOTNULL obj,
-                                      uint64 layout, unsigned reg);
-        unsigned (*number_of_registers)(conf_object_t *NOTNULL obj,
-                                        uint64 layout);
+The description, bit order and byte order reported through `register_view`
+are given by the bank's `shown_desc`, `be_bitorder` and `byte_order`
+parameters, respectively (as with the default implementation of
+`register_view`.)
 
-        uint64 (*get_register_value)(conf_object_t *NOTNULL obj, uint64 layout,
-                                     unsigned reg);
+The `custom_register_view` template is a specialization of
+[`custom_register_view_with_layouts`](#custom_register_view_with_layouts) that
+also instantiates
+[`custom_register_view_layout`](#custom_register_view_layout); the
+bank serves as its own, single, layout. Thus, a bank instantiating
+`custom_register_view` may not contain any objects instantiating
+`custom_register_view_layout`.
 
-        void (*set_register_value)(conf_object_t *NOTNULL obj, uint64 layout,
-                                   unsigned reg, uint64 val);
+The `custom_register_view` template provides the following methods:
 
-        attr_value_t (*register_names)(conf_object_t *NOTNULL obj,
-                                       uint64 layout);
-        attr_value_t (*register_offsets)(conf_object_t *NOTNULL obj,
-                                         uint64 layout);
+<dl><dt>
 
-        // What about dynamic (string) docs? To e.g. communicate more
-        // complicated field access attributes beyodn writable/readable bits
-};
+<small>calculate\_register\_view\_layout()</small>
+</dt><dd>
 
+Abstract method that constructs the set of registers, by calling
+`add_register_view_reg_def` once for each register. The method is called
+once; at the latest when the device's objects are finalized (see
+[`objects_finalized`](#objects_finalized)), or earlier if information about the
+registers is requested before then.
+</dd><dt>
+
+<small>add\_register\_view\_reg\_def(dml\_register\_view\_reg\_def\_t def)
+-&gt; (uint32)</small>
+</dt><dd>
+
+Non-overridable. Adds the register described by `def` to the set of
+registers, and returns the index of the new register. May only be called
+from `calculate_register_view_layout`. All data referenced by `def` is copied,
+and need not remain valid after the call.
+
+`dml_register_view_reg_def_t` is a struct with the following members:
+
+* `const char *name`: The name of the register. Should be unique within the
+  set of registers.
+* `const char *desc`: A short description of the register, or NULL.
+* `uint64 offset`: The offset of the register within the bank.
+* `uint8 size`: The size of the register in bytes. Must be an integer from 1 to
+  8 inclusive.
+* `uint8 num_fields`: The number of fields of the register.
+* `const dml_register_view_field_def_t *fields`: An array of `num_fields`
+  elements, describing the fields of the register.
+
+`dml_register_view_field_def_t` is a struct with the following members:
+
+* `const char *name`: The name of the field.
+* `const char *desc`: A short description of the field, or NULL.
+* `uint8 lsb`, `uint8 msb`: The least and most significant bits of the field
+  within the register, in little-endian bit order, regardless of the bank's
+  `be_bitorder` parameter.
+</dd><dt>
+
+<small>register\_view\_reg\_accessibility(uint32 reg\_idx,
+transaction\_t \*t) -&gt; (uint64 readable, uint64 writable)</small>
+</dt><dd>
+
+Returns bitmasks of the bits of register `reg_idx` that are readable and
+writable, respectively, when the bank is accessed as described by `t`. Bits
+beyond the size of the register are ignored. The default implementation
+reports all bits as readable and writable.
+
+A register with no writable bits when `t` is NULL is reported as read-only by
+the `register_view_read_only` interface.
+</dd><dt>
+
+<small>register\_view\_reg\_present(uint32 reg\_idx, transaction\_t \*t)
+-&gt; (bool)</small>
+</dt><dd>
+
+Returns whether register `reg_idx` is present when the bank is accessed as
+described by `t`. This allows the reported and accessible registers to be
+constrained depending on how the bank is accessed. The default implementation
+reports a register as present if any of its bits are readable or writable
+according to `register_view_reg_accessibility`.
+
+This method only affects the `register_view_via_transaction` interface; the
+`register_view` and `register_view_catalog` interfaces always report all
+registers.
+</dd><dt>
+
+<small>register\_view\_get\_register\_value(uint32 reg\_idx) -&gt;
+(uint64)</small>
+</dt><dd>
+
+Returns the current value of register `reg_idx`. Must be free of side-effects.
+The default implementation calls the bank's [`get`](#bank-objects) method
+with the offset and size of the register.
+</dd><dt>
+
+<small>register\_view\_set\_register\_value(uint32 reg\_idx, uint64 val)</small>
+</dt><dd>
+
+Sets the value of register `reg_idx` to `val`. Must be free of side-effects
+other than updating the value. The default implementation calls the bank's
+[`set`](#bank-objects) method with the offset and size of the register.
+</dd><dt>
+
+<small>register\_view\_regs() -&gt; (const register\_view\_reg\_t \*regs,
+uint32 num\_regs)</small>
+</dt><dd>
+
+Non-overridable. Returns the array of all registers, in index order, together
+with its length. `register_view_reg_t` has the same members as
+`dml_register_view_reg_def_t`.
+</dd><dt>
+
+<small>register\_view\_reg\_from\_idx(uint32 reg\_idx) -&gt;
+(const register\_view\_reg\_t \*)</small>
+</dt><dd>
+
+Non-overridable. Returns the register with index `reg_idx`, or NULL if there
+is no such register.
+</dd></dl>
+
+### custom\_register\_view\_with\_layouts
+
+A variant of [`custom_register_view`](#custom_register_view) that allows the
+bank to switch between multiple different sets of registers to report, each
+called a (bank) *layout*.
+
+The methods `calculate_register_view_layout`,
+`register_view_reg_accessibility`, `register_view_reg_present`,
+`register_view_get_register_value`, `register_view_set_register_value`,
+`register_view_regs` and `register_view_reg_from_idx`, instead of being
+defined in the bank, may be given multiple separate implementations by
+declaring objects in the bank that instantiate the
+[`custom_register_view_layout`](#custom_register_view_layout) template; each
+such object is a layout. The methods behave as described for
+`custom_register_view`, except that each concerns the set of registers of
+its layout. In particular, the set of registers of each layout is constructed
+once and does not change after that.
+
+The set of layouts of a bank is static, but which layout is in effect may
+change dynamically, and may depend on how the bank is accessed. Each layout
+is identified through the `register_view_via_transaction` interface by an
+opaque integer ID; all methods of that interface concerning registers take
+the ID of the layout that they apply to.
+
+The `custom_register_view_with_layouts` template provides the following
+method:
+
+<dl><dt>
+
+<small>register\_view\_layout(transaction\_t \*t) -&gt;
+(custom\_register\_view\_layout)</small>
+</dt><dd>
+
+Abstract method that returns the layout in effect when the bank is accessed as
+described by `t`. `t` is NULL when the request is not associated with any
+particular access. The returned layout must belong to the bank. The
+`register_view`, `register_view_read_only` and `register_view_catalog`
+interfaces report the registers of the layout returned when `t` is NULL.
+</dd></dl>
+
+#### custom\_register\_view\_layout
+
+Declares a layout of a bank instantiating
+[`custom_register_view_with_layouts`](#custom_register_view_with_layouts).
+Provides the methods `calculate_register_view_layout`,
+`add_register_view_reg_def`, `register_view_reg_accessibility`,
+`register_view_reg_present`, `register_view_get_register_value`,
+`register_view_set_register_value`, `register_view_regs` and
+`register_view_reg_from_idx`, as described for
+[`custom_register_view`](#custom_register_view). A layout may not contain
+other layouts.
+
+The `custom_register_view_layout` template provides the following parameter:
+
+<dl><dt>
+
+regview\_bank [custom\_register\_view\_with\_layouts]
+</dt><dd>
+
+The bank that the layout belongs to. Defaults to the bank in which the layout
+is declared. The default implementations of
+`register_view_get_register_value` and `register_view_set_register_value`
+access this bank.
+</dd></dl>
 */
 typedef register_view_reg_t vect register_view_reg_vect_t;
 
-template custom_register_view_layout is desc {
-    in each (custom_register_view_layout) {
-        error "A 'custom_register_view_layout' may not contain other "
-            + "'custom_register_view_layout':s."
-            + "(A bank instantiating 'custom_register_view' is itself a "
-            + "layout; you can avoid that by instead instantiating "
-            + "'custom_register_view_with_layouts'.)";
+template _custom_register_view_layout_callbacks is (destroy,
+                                                    objects_finalized) {
+    param _layout : custom_register_view_layout;
+    param _layout = cast(parent, custom_register_view_layout);
+
+    shared method objects_finalized() {
+        _layout.register_view_layout_ensure_constructed();
     }
 
-    shared method _register_view_curr_layout_id(transaction_t *t) -> (uint64) {
+    shared method destroy() {
+        _layout._register_view_layout_invalidate();
+    }
+}
+
+template _custom_register_view_layout is desc { }
+template custom_register_view_layout is _custom_register_view_layout {
+    in each (_custom_register_view_layout) {
+        error "A 'custom_register_view_layout' may not contain other "
+            + "'custom_register_view_layout':s.\n"
+            + "(A bank instantiating 'custom_register_view' is itself a "
+            + "layout; you can avoid that by instead having the bank "
+            + "instantiate 'custom_register_view_with_layouts'.)";
     }
 
     param regview_bank : custom_register_view_with_layouts;
     param regview_bank default cast(bank, custom_register_view_with_layouts);
 
     session register_view_reg_vect_t _regs;
-    session attr_value_t _regs_attr;
     session bool _regs_calculated;
 
     /* **API** */
@@ -3093,60 +3253,68 @@ template custom_register_view_layout is desc {
     // ... Not worth the complexity.
     shared method calculate_register_view_layout();
 
+    shared method add_register_view_reg_def(dml_register_view_reg_def_t def)
+                                        -> (uint32) {
+        assert !_regs_calculated;
+        local register_view_field_t *fields
+            = new register_view_field_t[def.num_fields];
+        for (local uint32 i = 0; i < def.num_fields; i++) {
+            local const char *desc = def.fields[i].desc;
+            if (desc) {
+                desc = MM_STRDUP(desc);
+            }
+            fields[i] = {
+                .name = MM_STRDUP(def.fields[i].name),
+                .desc = desc,
+                .lsb = def.fields[i].lsb,
+                .msb = def.fields[i].msb,
+            };
+        }
+
+        local const char *desc = def.desc;
+        if (desc) {
+            desc = MM_STRDUP(desc);
+        }
+        local register_view_reg_t reg = {
+            .name = MM_STRDUP(def.name),
+            .desc = desc,
+            .offset = def.offset,
+            .size = def.size,
+            .fields = fields,
+            .num_fields = def.num_fields
+        };
+
+        local uint32 reg_idx = VLEN(_regs);
+        VADD(_regs, reg);
+        return reg_idx;
+    }
+
     shared method register_view_layout_ensure_constructed() {
         if (!_regs_calculated) {
             calculate_register_view_layout();
-            _regs_attr = SIM_alloc_attr_list(_regs.len);
-            local attr_value_t *attr_list = SIM_attr_list(_regs_attr);
-
-            for (local uint32 i = 0; i < _regs.len; i++) {
-                local const register_view_reg_t *reg_spec = &spec.regs[i];
-
-                local attr_value_t fields = SIM_alloc_attr_list(
-                    reg_spec->num_fields);
-
-                for (local uint32 j = 0; j < reg_spec->num_fields; j++) {
-                    local const dml_register_view_field_t *field_spec =
-                        &reg_spec->fields[j];
-                    assert field_spec->name;
-
-                    local attr_value_t elem = SIM_make_attr_list(
-                        4,
-                        SIM_make_attr_string(field_spec->name),
-                        SIM_make_attr_string(field_spec->desc
-                                             ? field_spec->desc : ""),
-                        SIM_make_attr_uint64(field_spec->lsb),
-                        SIM_make_attr_uint64(field_spec->msb));
-
-                    SIM_attr_list_set_item(&fields, j, elem);
-                }
-
-                attr_list[i] = SIM_make_attr_list(
-                    6,
-                    SIM_make_attr_string(reg_spec->name),
-                    SIM_make_attr_string(reg_spec->desc ? reg_spec->desc : ""),
-                    SIM_make_attr_uint64(reg_spec->size),
-                    SIM_make_attr_uint64(reg_spec->offset),
-                    fields,
-                    SIM_make_attr_boolean(!regview_bank.le_byte_order));
-            }
             _regs_calculated = true;
         }
     }
 
-    shared method register_view_set_register_value(uint32 reg_idx, uint64 val) default {
+    shared method register_view_set_register_value(uint32 reg_idx,
+                                                   uint64 val) default {
         local const register_view_reg_t *reg =
             register_view_reg_from_idx(reg_idx);
         regview_bank.set(reg->offset, reg->size, val);
     }
 
-    shared method register_view_get_register_value(uint32 reg_idx) -> (uint64) default {
+    shared method register_view_get_register_value(uint32 reg_idx)
+                                               -> (uint64) default {
         local const register_view_reg_t *reg =
             register_view_reg_from_idx(reg_idx);
-        return regview_bank.get(reg->offset, reg->size);
+        try {
+            return regview_bank.get(reg->offset, reg->size);
+        } catch {
+            return 0;
+        }
     }
-
-    shared method register_view_reg_accessability(uint32 reg_idx, transaction_t *t)
+    shared method register_view_reg_accessibility(uint32 reg_idx,
+                                                  transaction_t *t)
         // Readable bits, writable bits
         // Will automatically be masked based on field bits/reg size
         -> (uint64, uint64) default {
@@ -3156,70 +3324,117 @@ template custom_register_view_layout is desc {
     shared method register_view_reg_present(uint32 reg_idx, transaction_t *t)
         -> (bool) default {
         local (uint64 readable, uint64 writable) =
-            register_view_reg_accessability(reg_idx, t);
+            register_view_reg_accessibility(reg_idx, t);
         return readable != 0 || writable != 0;
     }
 
     /* **Helpers** */
-    group _calculate_register_view_layout is objects_finalized {
-        method objects_finalized() {
-            register_view_layout_ensure_constructed();
+    group _custom_register_view_layout_callbacks
+        is _custom_register_view_layout_callbacks;
+
+
+    shared method register_view_reg_field_bits(uint32 reg_idx) -> (uint64) {
+        local const register_view_reg_t *reg = register_view_reg_from_idx(reg_idx);
+        assert reg != NULL;
+        if (reg->num_fields == 0) {
+            return (~0)[reg->size*8-1:0];
         }
+        local uint64 bits = 0;
+        for (local uint32 i = 0; i < reg->num_fields; i++) {
+            local const register_view_field_t *field = &reg->fields[i];
+            bits[field->msb:field->lsb] = ~0;
+        }
+        return bits;
     }
 
-    shared method add_register_view_reg_def(register_view_reg_def_t def)
-                                        -> (uint32) {
-        assert !_regs_calculated;
-        local register_view_field_t *fields
-            = new register_view_field_t[def.num_fields];
-        for (local uint32 i = 0; i < def.num_fields; i++) {
-            fields[i] = {
-                .name = MM_STRDUP(def.fields[i].name),
-                .desc = MM_STRDUP(def.fields[i].desc),
-                .lsb = def.fields[i].lsb,
-                .msb = def.fields[i].msb,
-            };
+    // SHOULD invalidation even be supported (outside of device destruction)?
+    // The point of layouts is to make invalidation unnecessary...
+    shared method _register_view_layout_invalidate() {
+        local uint32 num_regs = VLEN(_regs);
+        for (local uint32 i = 0; i < num_regs; i++) {
+            local register_view_reg_t *reg = &_regs[i];
+            local uint32 num_fields = reg->num_fields;
+            for (local uint32 j = 0; j < num_fields; j++) {
+                MM_FREE(cast(reg->fields[j].name, void *));
+                MM_FREE(cast(reg->fields[j].desc, void *));
+            }
+            MM_FREE(cast(reg->fields, void *));
+            MM_FREE(cast(reg->name, void *));
+            MM_FREE(cast(reg->desc, void *));
         }
-
-        local register_view_reg_t reg = {
-            .name = MM_STRDUP(def.name),
-            .desc = MM_STRDUP(def.desc),
-            .offset = def.offset,
-            .size = def.size,
-            .fields = fields,
-        };
-
-        local uint32 reg_idx = _regs.len;
-        VADD(_regs, reg);
-        return reg_idx;
-    }
-
-    // SHOULD invalidation even be supported? The point of layouts is to make
-    // it unnecessary...
-    shared method invalidate_register_view_layout() {
         VFREE(_regs);
-        SIM_attr_free(&_regs_attr);
         _regs_calculated = false;
     }
 
     shared method register_view_regs()
         -> (const register_view_reg_t *, uint32) {
         register_view_layout_ensure_constructed();
-        return (VVEC(_regs), _regs.len);
+        return (VVEC(_regs), VLEN(_regs));
+    }
+
+    shared method register_view_register_names() -> (attr_value_t) {
+        local (const register_view_reg_t *regs, uint32 count) =
+            register_view_regs();
+        local attr_value_t names_attr = SIM_alloc_attr_list(count);
+        local attr_value_t *names = SIM_attr_list(names_attr);
+        for (local uint32 i = 0; i < count; i++) {
+            names[i] = SIM_make_attr_string(regs[i].name);
+        }
+        return names_attr;
+    }
+
+    shared method register_view_register_offsets() -> (attr_value_t) {
+        local (const register_view_reg_t *regs, uint32 count) =
+            register_view_regs();
+        local attr_value_t offsets_attr = SIM_alloc_attr_list(count);
+        local attr_value_t *offsets = SIM_attr_list(offsets_attr);
+        for (local uint32 i = 0; i < count; i++) {
+            offsets[i] = SIM_make_attr_uint64(regs[i].offset);
+        }
+        return offsets_attr;
     }
 
     // We shouldn't make this overridable. Should we...?
     shared method register_view_register_info(uint32 reg_idx)
                                           -> (attr_value_t) {
         register_view_layout_ensure_constructed();
-        if (reg_idx >= _regs.len) return SIM_make_attr_nil();
-        return SIM_attr_copy(SIM_attr_list_item(&_regs_attr, reg_idx));
+        if (reg_idx >= VLEN(_regs)) return SIM_make_attr_nil();
+
+        local const register_view_reg_t *reg_spec = &_regs[reg_idx];
+
+        local attr_value_t fields = SIM_alloc_attr_list(
+            reg_spec->num_fields);
+
+        for (local uint32 j = 0; j < reg_spec->num_fields; j++) {
+            local const register_view_field_t *field_spec =
+                &reg_spec->fields[j];
+            assert field_spec->name;
+
+            local attr_value_t elem = SIM_make_attr_list(
+                4,
+                SIM_make_attr_string(field_spec->name),
+                SIM_make_attr_string(field_spec->desc
+                                        ? field_spec->desc : ""),
+                SIM_make_attr_uint64(field_spec->lsb),
+                SIM_make_attr_uint64(field_spec->msb));
+
+            SIM_attr_list_set_item(&fields, j, elem);
+        }
+
+        return SIM_make_attr_list(
+            6,
+            SIM_make_attr_string(reg_spec->name),
+            SIM_make_attr_string(reg_spec->desc ? reg_spec->desc : ""),
+            SIM_make_attr_uint64(reg_spec->size),
+            SIM_make_attr_uint64(reg_spec->offset),
+            fields,
+            SIM_make_attr_boolean(!regview_bank._le_byte_order));
     }
 
     shared method register_view_reg_from_idx(uint32 reg_idx)
                                          -> (const register_view_reg_t *) {
         register_view_layout_ensure_constructed();
-        if (reg_idx >= _regs.len) return NULL;
+        if (reg_idx >= VLEN(_regs)) return NULL;
         return &_regs[reg_idx];
     }
 
@@ -3235,38 +3450,32 @@ independent startup memoized method _custom_register_view_layout_uniq_to_vtable_
         // TODO will redundantly iterate over all indices in the case of
         // arrays. Do we care?
         local _traitref_t tref = *cast(&x, _traitref_t *);
-        ht_int_table_insert(h, tref.id.id, tref.vtable);
+        ht_insert_int(h, tref.id.id, tref.trait);
     }
 
     return h;
 }
 
-independent method _identity_key_to_custom_register_view_layout(uint64 key)
-    -> (custom_register_view_layout) throws {
-    local _identity_t id = {
-        .id = key >> 32,
-        .encoded_index = key & 0xFFFFFFFF
-    };
-
-    local const ht_int_table_t ht = _custom_register_view_layout_uniq_to_vtable_ht();
-    local void *vtable = ht_int_table_lookup(ht, id.id);
-    if (vtable == NULL) throw;
-    local _traitref_t tref = { .id = id, .vtable = vtable };
-    return *cast(&tref, custom_register_view_layout *);
-}
-
-// session ht_int_table_t _subsequent_log_ht;
-
-
 template custom_register_view_with_layouts is bank {
-    param _provide_register_view = false;
+    // TODO should we even *support* using this with io_memory?
+    // It doesn't exactly make sense to have register_view_via_transaction if
+    // the bank isn't transaction-based. At the same time, migration to
+    // transaction_access is woefully slow, and customization is still useful
+    // even when the passed transaction_t* is always NULL.
+    // ... For the moment, we'll support it.
 
+    param _provide_register_view = false;
+    // TODO: add DMLC magic to leverage this.
+    // Specifically, we want DMLC to add a Simics subobject 'model_regs'
+    // (NOT accessible in DML) underneath any bank instantiating
+    // 'custom_register_view_with_layouts'. 'model_regs' should implement the
+    // interfaces register_view/register_view_read_only/register_view_catalog
+    // as well as io_memory/transaction by leveraging the method definitions
+    // exposed via _dml_reg_view_implements.
     group _dml_reg_view_implements {
         group register_view is _default_register_view;
         group register_view_read_only is _default_register_view_read_only;
         group register_view_catalog is _default_register_view_catalog;
-        group register_view_via_transaction
-            is _default_register_view_via_transaction;
         #if (mappable) {
             #if (use_io_memory) {
                 group io_memory is _bank_io_memory {
@@ -3283,11 +3492,137 @@ template custom_register_view_with_layouts is bank {
     shared method register_view_layout(transaction_t *t)
                                    -> (custom_register_view_layout);
 
-    shared method _register_view_curr_layout_id(transaction_t *t) -> (uint64) {
+    shared method _register_view_layout_id(transaction_t *t) -> (uint64) {
         local custom_register_view_layout curr_layout =
             register_view_layout(t);
         local _traitref_t tref = *cast(&curr_layout, _traitref_t *);
         return _identity_to_key(tref.id);
+    }
+
+    shared method _get_layout_from_key(uint64 layout_key)
+                                   -> (custom_register_view_layout) throws {
+        local _identity_t id = {
+            .id = layout_key >> 32,
+            .encoded_index = layout_key & 0xFFFFFFFF
+        };
+
+        try {
+            local const ht_int_table_t *ht =
+                _custom_register_view_layout_uniq_to_vtable_ht();
+            local void *vtable = ht_lookup_int(ht, id.id);
+            if (vtable == NULL) throw;
+            local _traitref_t tref = { .id = id, .trait = vtable };
+            local custom_register_view_layout l =
+                *cast(&tref, custom_register_view_layout *);
+            if (l.regview_bank != this) throw;
+            return l;
+        } catch {
+            log spec_viol: "register_view_via_transaction: invalid layout_key "
+                         + "%d", layout_key;
+            throw;
+        }
+    }
+
+    shared method _get_register_readable_bits(
+        uint64 layout_key, uint32 reg, transaction_t *t) -> (uint64) {
+        local custom_register_view_layout l;
+        try {
+            l = _get_layout_from_key(layout_key);
+        } catch {
+            return 0;
+        }
+        local (uint64 readable, uint64 _) = l.register_view_reg_accessibility(
+            reg, t);
+        return readable & l.register_view_reg_field_bits(reg);
+    }
+
+    shared method _get_register_writable_bits(
+        uint64 layout_key, uint32 reg, transaction_t *t) -> (uint64) {
+        local custom_register_view_layout l;
+        try {
+            l = _get_layout_from_key(layout_key);
+        } catch {
+            return 0;
+        }
+        local (uint64 _, uint64 writable) = l.register_view_reg_accessibility(
+            reg, t);
+        return writable & l.register_view_reg_field_bits(reg);
+    }
+
+    shared method _get_register_present(
+        uint64 layout_key, uint32 reg, transaction_t *t) -> (bool) {
+        local custom_register_view_layout l;
+        try {
+            l = _get_layout_from_key(layout_key);
+        } catch {
+            return false;
+        }
+        return l.register_view_reg_present(reg, t);
+    }
+
+    shared method _number_of_registers(uint64 layout_key) -> (uint32) {
+        local custom_register_view_layout l;
+        try {
+            l = _get_layout_from_key(layout_key);
+        } catch {
+            return 0;
+        }
+        local uint32 count;
+        (_, count) = l.register_view_regs();
+        return count;
+    }
+
+    shared method _get_register_value(
+        uint64 layout_key, uint32 reg) -> (uint64) {
+        local custom_register_view_layout l;
+        try {
+            l = _get_layout_from_key(layout_key);
+        } catch {
+            return 0;
+        }
+        return l.register_view_get_register_value(reg);
+    }
+
+    shared method _set_register_value(
+        uint64 layout_key, uint32 reg, uint64 val) {
+        local custom_register_view_layout l;
+        try {
+            l = _get_layout_from_key(layout_key);
+        } catch {
+            return;
+        }
+        l.register_view_set_register_value(reg, val);
+    }
+
+    shared method _register_names(uint64 layout_key) -> (attr_value_t) {
+        local custom_register_view_layout l;
+        try {
+            l = _get_layout_from_key(layout_key);
+        } catch {
+            return SIM_make_attr_nil();
+        }
+        return l.register_view_register_names();
+    }
+
+    shared method _register_offsets(uint64 layout_key) -> (attr_value_t) {
+        local custom_register_view_layout l;
+        try {
+            l = _get_layout_from_key(layout_key);
+        } catch {
+            return SIM_make_attr_nil();
+        }
+        return l.register_view_register_offsets();
+    }
+
+    shared method _register_info(
+        uint64 layout_key, uint32 reg) -> (attr_value_t) {
+        local custom_register_view_layout l;
+        try {
+            l = _get_layout_from_key(layout_key);
+        } catch {
+            return SIM_make_attr_nil();
+        }
+        return l.register_view_register_info(reg);
     }
 
     implement register_view {
@@ -3323,145 +3658,70 @@ template custom_register_view_with_layouts is bank {
         }
     }
 
+    implement register_view_read_only {
+        method is_read_only(uint32 reg) -> (bool) {
+            local (uint64 _, uint64 writable) = register_view_layout(NULL)
+                .register_view_reg_accessibility(reg, NULL);
+            return writable == 0;
+        }
+    }
+
+    implement register_view_catalog {
+        method register_names() -> (attr_value_t) {
+            return register_view_layout(NULL).register_view_register_names();
+        }
+
+        method register_offsets() -> (attr_value_t) {
+            return register_view_layout(NULL).register_view_register_offsets();
+        }
+    }
+
     implement register_view_via_transaction {
         method layout_id(transaction_t *t) -> (uint64) {
-            return _register_view_curr_layout_id(t);
+            return parent._register_view_layout_id(t);
         }
 
         method get_register_readable_bits(uint64 layout_key, uint32 reg,
             transaction_t *t) -> (uint64) {
-            local custom_register_view_layout l;
-            try {
-                l = _identity_key_to_custom_register_view_layout(layout_key);
-            } catch {
-                log spec_viol: "register_view_via_transaction: "
-                             + "invalid layout_key %d", layout_key;
-                return 0;
-            }
-            local (uint64 readable, uint64 _) =
-                l.register_view_reg_accessability(reg, t);
-            return readable;
+            return parent._get_register_readable_bits(layout_key, reg, t);
         }
 
         method get_register_writable_bits(uint64 layout_key, uint32 reg,
             transaction_t *t) -> (uint64) {
-            local custom_register_view_layout l;
-            try {
-                l = _identity_key_to_custom_register_view_layout(layout_key);
-            } catch {
-                log spec_viol: "register_view_via_transaction: "
-                             + "invalid layout_key %d", layout_key;
-                return 0;
-            }
-            local (uint64 _, uint64 writable) =
-                l.register_view_reg_accessability(reg, t);
-            return writable;
+            return parent._get_register_writable_bits(layout_key, reg, t);
         }
 
         method get_register_present(
-            uint64 layout_key, uint32 reg, transaction_t *t) -> (uint64) {
-            local custom_register_view_layout l;
-            try {
-                l = _identity_key_to_custom_register_view_layout(layout_key);
-            } catch {
-                log spec_viol: "register_view_via_transaction: "
-                             + "invalid layout_key %d", layout_key;
-                return 0;
-            }
-            return l.register_view_reg_present(reg, t);
+            uint64 layout_key, uint32 reg, transaction_t *t) -> (bool) {
+            return parent._get_register_present(layout_key, reg, t);
         }
 
-        method number_of_registers(uint64 layout_key) -> (unsigned) {
-            local custom_register_view_layout l;
-            try {
-                l = _identity_key_to_custom_register_view_layout(layout_key);
-            } catch {
-                log spec_viol: "register_view_via_transaction: "
-                             + "invalid layout_key %d", layout_key;
-                return 0;
-            }
-            local uint32 count;
-            (_, count) = l.register_view_regs();
-            return count;
+        method number_of_registers(uint64 layout_key) -> (uint32) {
+            return parent._number_of_registers(layout_key);
         }
 
-        method get_register_value(uint64 layout_key, unsigned reg) -> (uint64) {
-            local custom_register_view_layout l;
-            try {
-                l = _identity_key_to_custom_register_view_layout(layout_key);
-            } catch {
-                log spec_viol: "register_view_via_transaction: "
-                             + "invalid layout_key %d", layout_key;
-                return 0;
-            }
-            return l.get_register_value(reg);
+        method get_register_value(uint64 layout_key, uint32 reg) -> (uint64) {
+            return parent._get_register_value(layout_key, reg);
         }
 
 
-        method set_register_value(uint64 layout_key, unsigned reg, uint64 val) {
-            local custom_register_view_layout l;
-            try {
-                l = _identity_key_to_custom_register_view_layout(layout_key);
-            } catch {
-                log spec_viol: "register_view_via_transaction: "
-                             + "invalid layout_key %d", layout_key;
-                return;
-            }
-            l.set_register_value(reg, val);
+        method set_register_value(uint64 layout_key, uint32 reg, uint64 val) {
+            parent._set_register_value(layout_key, reg, val);
         }
 
         method register_names(uint64 layout_key) -> (attr_value_t) {
-            local custom_register_view_layout l;
-            try {
-                l = _identity_key_to_custom_register_view_layout(layout_key);
-            } catch {
-                log spec_viol: "register_view_via_transaction: "
-                             + "invalid layout_key %d", layout_key;
-                return SIM_make_attr_nil;
-            }
-            local (const register_view_reg_t *regs,
-                   uint32 count) = l.register_view_regs();
-            local attr_value_t names = SIM_alloc_attr_list(count);
-            for (local uint32 i = 0; i < count; i++) {
-                SIM_attr_list_set_item(
-                    &names, i, SIM_make_attr_string(regs[i].name));
-            }
-            return names;
+            return parent._register_names(layout_key);
         }
 
         method register_offsets(uint64 layout_key) -> (attr_value_t) {
-            local custom_register_view_layout l;
-            try {
-                l = _identity_key_to_custom_register_view_layout(layout_key);
-            } catch {
-                log spec_viol: "register_view_via_transaction: "
-                             + "invalid layout_key %d", layout_key;
-                return SIM_make_attr_nil;
-            }
-            local (const register_view_reg_t *regs,
-                   uint32 count) = l.register_view_regs();
-            local attr_value_t offsets = SIM_alloc_attr_list(count);
-            for (local uint32 i = 0; i < count; i++) {
-                SIM_attr_list_set_item(
-                    &offsets, i, SIM_make_attr_uint64(regs[i].offset));
-            }
-            return offsets;
+            return parent._register_offsets(layout_key);
         }
 
         method register_info(uint64 layout_key, uint32 reg) -> (attr_value_t) {
-            local custom_register_view_layout l;
-            try {
-                l = _identity_key_to_custom_register_view_layout(layout_key);
-            } catch {
-                log spec_viol: "register_view_via_transaction: "
-                             + "invalid layout_key %d", layout_key;
-                return SIM_make_attr_nil;
-            }
-            return l.register_info(reg);
+            return parent._register_info(layout_key, reg);
         }
     }
 }
-
 
 template custom_register_view is (custom_register_view_with_layouts,
                                   custom_register_view_layout) {
@@ -3470,251 +3730,6 @@ template custom_register_view is (custom_register_view_with_layouts,
         return cast(this, custom_register_view_layout);
     }
 }
-
-// Outdated
-/*
-template custom_register_view is (custom_register_view_with_layouts, custom_register_view_layout) {
-
-    session struct {
-        attr_value_t *regs;
-        attr_value_t *is_read_only;
-        attr_value_t names;
-        attr_value_t offsets;
-    } cached_register_view;
-
-    group _custom_register_view_cache_manager
-        is _custom_register_view_cache_manager;
-
-    shared method register_view_description() -> (const char *) default {
-        // TODO: it would make sense to return NULL for no desc, but
-        // iface docs doesn't explicitly specify whether this is
-        // allowed.
-        return this.shown_desc == NULL ? "" : this.shown_desc;
-    }
-
-    shared method register_view_get_register_value(
-        uint32 idx, const dml_register_view_reg_t *reg) -> (uint64) default {
-        return this.get(reg->offset, reg->size);
-    }
-
-    shared method register_view_set_register_value(
-        uint32 idx, const dml_register_view_reg_t *reg, uint64 val) default {
-        this.set(reg->offset, reg->size, val);
-    }
-
-    shared method register_view_invalidate() {
-        if (cached_register_view.regs) {
-            for (local uint32 i = 0; i < cached_register_view.num_regs; i++) {
-                SIM_attr_free(&cached_register_view.regs[i]);
-            }
-        }
-        delete cached_register_view.regs;
-        delete cached_register_view.is_read_only;
-        cached_register_view.regs = NULL;
-        SIM_attr_free(&cached_register_view.names);
-        SIM_attr_free(&cached_register_view.offsets);
-    }
-
-    shared method register_view_ensure_constructed() {
-        if (SIM_attr_is_nil(cached_register_view.names)) {
-            calculate_register_view();
-        }
-    }
-
-    shared method _register_view_num_regs() -> (uint32) {
-        register_view_ensure_constructed();
-        return SIM_attr_list_size(cached_register_view.names);
-    }
-
-    shared method _reg_spec_from_idx(dml_register_view_field_t *field_buf,
-                                     uint32 idx) -> (dml_register_view_reg_t) {
-        register_view_ensure_constructed();
-
-        assert idx < _register_view_num_regs();
-
-        local attr_value_t *reg_attr = SIM_attr_list(
-            cached_register_view.regs[idx]);
-
-        local uint32 num_fields = SIM_attr_list_size(reg_attr[4]);
-        local attr_value_t *field_attrs = SIM_attr_list(reg_attr[4]);
-        for (local uint32 i = 0; i < num_fields; i++) {
-            local attr_value_t *field_attr = SIM_attr_list(field_attrs[i]);
-            field_buf[i] = {
-                SIM_attr_string(field_attr[0]),
-                SIM_attr_string(field_attr[1]),
-                SIM_attr_uint64(field_attr[2]),
-                SIM_attr_uint64(field_attr[3]),
-            };
-        }
-        return {
-            SIM_attr_string(reg_attr[0]), // name
-            SIM_attr_string(reg_attr[1]), // desc
-            SIM_attr_uint64(reg_attr[3]), // offset
-            SIM_attr_uint64(reg_attr[2]), // size
-            cached_register_view.is_read_only[idx],
-            num_fields,
-            field_buf,
-        };
-    }
-
-    shared method register_view_construct(dml_custom_register_view_t spec) {
-        assert SIM_attr_is_nil(cached_register_view.names);
-
-        local attr_value_t *regs = new attr_value_t[spec.num_regs];
-        local attr_value_t *is_read_only = new bool[spec.num_regs];
-        local attr_value_t reg_names = SIM_alloc_attr_list(spec.num_regs);
-        local attr_value_t reg_offsets = SIM_alloc_attr_list(spec.num_regs);
-        for (local uint32 i = 0; i < spec.num_regs; i++) {
-            local const dml_register_view_reg_t *reg_spec = &spec.regs[i];
-
-            local attr_value_t fields = SIM_alloc_attr_list(
-                reg_spec->num_fields);
-
-            for (local uint32 j = 0; j < reg_spec->num_fields; j++) {
-                local const dml_register_view_field_t *field_spec =
-                    &reg_spec->fields[j];
-                assert field_spec->name;
-
-                local attr_value_t elem = SIM_make_attr_list(
-                    4,
-                    SIM_make_attr_string(field_spec->name),
-                    SIM_make_attr_string(field_spec->desc
-                                         ? field_spec->desc : ""),
-                    SIM_make_attr_uint64(field_spec->lsb),
-                    SIM_make_attr_uint64(field_spec->msb));
-
-                SIM_attr_list_set_item(&fields, j, elem);
-            }
-
-            assert reg_spec->name;
-            regs[i] = SIM_make_attr_list(
-                6,
-                SIM_make_attr_string(reg_spec->name),
-                SIM_make_attr_string(reg_spec->desc ? reg_spec->desc : ""),
-                SIM_make_attr_uint64(reg_spec->size),
-                SIM_make_attr_uint64(reg_spec->offset),
-                fields,
-                SIM_make_attr_boolean(byte_order == "big-endian"
-                                      #? true #: false));
-
-            is_read_only[i] = reg_spec->is_read_only;
-
-            SIM_attr_list_set_item(&reg_names, i,
-                SIM_make_attr_string(reg_spec->name));
-            SIM_attr_list_set_item(&reg_offsets, i,
-                SIM_make_attr_uint64(reg_spec->offset));
-
-        }
-
-        cached_register_view = {
-            regs,
-            is_read_only,
-            reg_names,
-            reg_offsets,
-        };
-    }
-
-    shared method calculate_register_view();
-
-    implement register_view {
-        method description() -> (const char *) {
-            return bank.register_view_description();
-        }
-
-        method big_endian_bitorder() -> (bool) {
-            return bank.be_bitorder;
-        }
-
-        method number_of_registers() -> (uint32) {
-            return bank._register_view_num_regs();
-        }
-
-        method register_info(uint32 idx) -> (attr_value_t) {
-            bank.register_view_ensure_constructed();
-            if (idx >= number_of_registers()) {
-                return SIM_make_attr_nil();
-            }
-            return SIM_attr_copy(bank.cached_register_view.regs[idx]);
-        }
-
-        method get_register_value(uint32 idx) -> (uint64) {
-            bank.register_view_ensure_constructed();
-            if (idx >= number_of_registers()) {
-                log spec_viol, 2 then 3:
-                    "register_view.get_register_value queried with OoB index";
-                return 0;
-            }
-            local dml_register_view_field_t field_buf[64];
-            local dml_register_view_reg_t reg =
-                bank._reg_spec_from_idx(field_buf, idx);
-            return bank.register_view_get_register_value(idx, &reg);
-        }
-
-        method set_register_value(uint32 idx, uint64 val) {
-            bank.register_view_ensure_constructed();
-            if (idx >= number_of_registers()) {
-                log spec_viol, 2 then 3:
-                    "register_view.set_register_value queried with OoB index";
-                return;
-            }
-            local dml_register_view_field_t field_buf[64];
-            local dml_register_view_reg_t reg =
-                bank._reg_spec_from_idx(field_buf, idx);
-            bank.register_view_set_register_value(idx, &reg, val);
-        }
-    }
-
-    implement register_view_read_only {
-        method is_read_only(uint32 reg) -> (bool) {
-            bank.register_view_ensure_constructed();
-            if (reg >= bank._register_view_num_regs()) {
-                log spec_viol, 2 then 3: "register_view_read_only.is_read_only"
-                                       + " queried with OoB index";
-                return false;
-            }
-            return bank.cached_register_view.is_read_only[reg];
-        }
-    }
-
-    implement register_view_catalog {
-        method register_names() -> (attr_value_t) {
-            bank.register_view_ensure_constructed();
-            return SIM_attr_copy(bank.cached_register_view.names);
-        }
-
-        method register_offsets() -> (attr_value_t) {
-            bank.register_view_ensure_constructed();
-            return SIM_attr_copy(bank.cached_register_view.offsets);
-        }
-    }
-}
-
-template register_view_metadata_attr is attribute {
-    param _bank : custom_register_view_metadata;
-    param _bank = cast(bank, custom_register_view_metadata);
-
-    shared method set_attribute(attr_value_t value) -> (set_error_t) default {
-        local set_error_t err = default(value);
-        if (err == Sim_Set_Ok)
-            _bank.register_view_invalidate();
-        return err;
-    }
-
-}
-
-template custom_register_view_metadata is custom_register_view {
-    shared method calculate_register_view() {
-        calculate_register_view_with_metadata(register_view_metadata.val_ptr);
-    }
-
-    shared method calculate_register_view_with_metadata(const void *metadata);
-
-    param _register_view_metadata : register_view_matadata_attr;
-    param _register_view_metadata = cast(register_view_metadata,
-                                         register_view_matadata_attr);
-    attribute register_view_metadata is register_view_matadata_attr;
-}
-*/
 
 /**
 ## Register objects
@@ -4693,6 +4708,17 @@ template init_val is init {
 
 extern const char *_DML_get_qname(_identity_t, const _id_info_t *,
                                   dml_qname_cache_t *, const char *);
+
+extern char *_DML_get_qname_alloc(_identity_t, const _id_info_t *,
+                                  const char *);
+
+// HACK: too many users extern snprintf improperly.
+// To avoid conflicts, we use a wrapper instead.
+header %{
+    #define _DML_SNPRINTF snprintf
+%}
+extern int _DML_SNPRINTF(char *dest, size_t size, const char *format, ...);
+
 template _qname {
     shared method _qname() -> (const char *) {
         local _qname ref = this;
@@ -4700,9 +4726,10 @@ template _qname {
                               &_qname_cache, dev.name);
     }
     shared independent method _qname_buffer(char *buf, size_t buf_size) {
+        local _qname ref = this;
         local char *qname = _DML_get_qname_alloc(
-            cast(&ref, _traitref_t *)->id, _id_infos, &_qname_cache, dev.name);
-        snprintf(buf, buf_size, "%s", qname);
+            cast(&ref, _traitref_t *)->id, _id_infos, dev.name);
+        _DML_SNPRINTF(buf, buf_size, "%s", qname);
     }
 }
 

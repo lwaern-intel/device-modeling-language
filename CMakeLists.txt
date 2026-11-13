@@ -237,6 +237,7 @@ foreach(test_source IN LISTS dmlc_test_sources)
     DEPENDS ${test_source}
     ${CMAKE_CURRENT_SOURCE_DIR}/run_unit_tests.py
     ${dmlc_python_outputs} ${dmlc_generated_python_outputs}
+    ${dmlc_local_preparse_outputs} ${dmlc_api_preparse_outputs}
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
     VERBATIM)
   list(APPEND dmlc_test_stamps ${test_stamp})

@@ -624,6 +624,10 @@ def main(argv):
     if options.breaking_change:
         for flag in options.breaking_change:
             for tag in flag.split(','):
+                if tag == 'all':
+                    for t, bc in breaking_changes.changes.items():
+                        changes[t] = bc
+                    break
                 bc = breaking_changes.changes.get(tag)
                 if bc is None:
                     parser.error(f'invalid tag {tag} for --no-compat.')

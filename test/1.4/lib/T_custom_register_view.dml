@@ -1,0 +1,65 @@
+/*
+  © 2026 Intel Corporation
+  SPDX-License-Identifier: MPL-2.0
+*/
+dml 1.4;
+
+device test;
+
+header %{
+
+static const dml_register_view_reg_def_t regs[] = {
+    {
+        .name = "reg0",
+        .desc = "Register 0",
+        .offset = 0,
+        .size = 4,
+        .num_fields = 0,
+        .fields = NULL
+    },
+    {
+        .name = "reg1",
+        .desc = NULL,
+        .offset = 4,
+        .size = 8,
+        .num_fields = 3,
+        .fields = (const dml_register_view_field_def_t[]){
+            {
+                .name = "enable",
+                .desc = "Single-bit enable flag",
+                .lsb = 0,
+                .msb = 0
+            },
+            {
+                .name = "mode",
+                .desc = NULL,
+                .lsb = 4,
+                .msb = 7
+            },
+            {
+                .name = "data",
+                .desc = "Wide data field in upper half",
+                .lsb = 32,
+                .msb = 63
+            }
+        }
+    },
+};
+
+static const uint32 regs_size = sizeof(regs)/sizeof(regs[0]);
+
+%}
+
+extern const dml_register_view_reg_def_t *regs;
+extern const uint32 regs_size;
+
+bank single_layout is custom_register_view {
+    register block[i < 256] size 8 @ i*8;
+
+    method calculate_register_view_layout() {
+        for (local uint32 i = 0; i < regs_size; i++) {
+            local uint32 idx = add_register_view_reg_def(regs[i]);
+            assert idx == i;
+        }
+    }
+}

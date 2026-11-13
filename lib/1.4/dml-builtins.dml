@@ -2964,48 +2964,6 @@ template _default_register_view_catalog {
     }
 }
 
-header %{
-
-typedef struct {
-    const char *name;
-    const char *desc;
-    uint8      lsb;
-    uint8      msb;
-} dml_register_view_field_def_t;
-
-typedef struct {
-    const char *name;
-    const char *desc;
-    uint64     offset;
-    uint8      size;
-    uint8      num_fields;
-    const dml_register_view_field_def_t *fields;
-} dml_register_view_reg_def_t;
-
-%}
-
-extern typedef struct {
-    const char *name;
-    const char *desc;
-    uint8      lsb;
-    uint8      msb;
-} dml_register_view_field_def_t;
-
-extern typedef struct {
-    const char *name;
-    const char *desc;
-    uint64     offset;
-    uint8      size;
-    uint8      num_fields;
-    const dml_register_view_field_def_t *fields;
-    // Member for aux/traitref/register/...something?
-} dml_register_view_reg_def_t;
-
-// TODO: Can be augmented with e.g. field_bits. For now just the same
-typedef dml_register_view_reg_def_t register_view_reg_t;
-// TODO: Can be augmented with... I dunno
-typedef dml_register_view_field_def_t register_view_field_t;
-
 /**
 ## Templates for banks
 This section lists templates that are specific for `bank` objects.
@@ -3089,14 +3047,38 @@ and need not remain valid after the call.
   `be_bitorder` parameter.
 </dd><dt>
 
+<small>register\_view\_def\_from\_dml\_register(register\_for\_custom\_register\_view reg)
+-&gt; (dml\_register\_view\_reg\_def\_t)</small>
+</dt><dd>
+Non-overridable. Creates a `dml_register_view_reg_def_t` corresponding to and
+associated with the given DML register object. That explicit association
+matters for uses of `register_view_dml_register_from_idx` as well as many of
+the default implementations of the other methods of this template.
+
+Every member **except** the size can be modified afterwards to customize
+the definition as desired before passing it along to
+`add_register_view_reg_def`. The association to the DML register will still
+hold.
+
+The register definition's name, desc, and field members only remain valid up
+until the next call of `register_view_def_from_dml_register`. The caller is allowed
+to replace these pointers, or mutate the contents they point to (i.e. it's
+allowed to modify the `fields` in-place). However, the caller *must not*
+`MM_FREE` or `delete` the original pointers.
+</dd><dt>
+
 <small>register\_view\_reg\_accessibility(uint32 reg\_idx,
 transaction\_t \*t) -&gt; (uint64 readable, uint64 writable)</small>
 </dt><dd>
 
 Returns bitmasks of the bits of register `reg_idx` that are readable and
 writable, respectively, when the bank is accessed as described by `t`. Bits
-beyond the size of the register are ignored. The default implementation
-reports all bits as readable and writable.
+beyond the size of the register are ignored.
+
+The default implementation reports all bits as readable and writable, except if
+the register is associated with a DML register instantiating
+[`read_only`](utility.html#read-only) if so, the bits will only be reported as
+being readable.
 
 A register with no writable bits when `t` is NULL is reported as read-only by
 the `register_view_read_only` interface.
@@ -3122,16 +3104,25 @@ registers.
 </dt><dd>
 
 Returns the current value of register `reg_idx`. Must be free of side-effects.
-The default implementation calls the bank's [`get`](#bank-objects) method
-with the offset and size of the register.
+
+If the register is associated with a DML
+register (by its definition being derived from a
+`register_view_def_from_dml_register` call), then the default implementation calls
+the DML register's [`get`](#get) method; otherwise, the default
+implementation calls the bank's [`get`](#bank-objects) method with the offset
+and size of the register.
 </dd><dt>
 
 <small>register\_view\_set\_register\_value(uint32 reg\_idx, uint64 val)</small>
 </dt><dd>
 
 Sets the value of register `reg_idx` to `val`. Must be free of side-effects
-other than updating the value. The default implementation calls the bank's
-[`set`](#bank-objects) method with the offset and size of the register.
+other than updating the value. If the register is associated with a DML
+register (by its definition being derived from a
+`register_view_def_from_dml_register` call), then the default implementation calls
+the DML register's `set()` method; otherwise, the default implementation calls
+the bank's [`set`](#bank-objects) method with the offset and size of the
+register.
 </dd><dt>
 
 <small>register\_view\_regs() -&gt; (const register\_view\_reg\_t \*regs,
@@ -3145,6 +3136,19 @@ with its length. `register_view_reg_t` has the same members as
 
 <small>register\_view\_reg\_from\_idx(uint32 reg\_idx) -&gt;
 (const register\_view\_reg\_t \*)</small>
+</dt><dd>
+
+Non-overridable. Returns the register with index `reg_idx`, or NULL if there
+is no such register.
+
+<small>register\_view\_dml\_register\_from\_idx(uint32 reg\_idx) -&gt;
+(register_for_custom_register_view) throws</small>
+
+Non-overridable. Returns the DML register associated with the register
+at index `reg_idx`; this is the case if it was defined via
+`register_view_def_from_dml_register`.
+
+Throws if the index is not associated with a DML register.
 </dt><dd>
 
 Non-overridable. Returns the register with index `reg_idx`, or NULL if there
@@ -3216,7 +3220,83 @@ is declared. The default implementations of
 access this bank.
 </dd></dl>
 */
+// Should we even encourage static arrays of defs...?
+// They make augmentation with traitrefs damn near impossible.
+//
+header %{
+
+typedef struct {
+    const char *name;
+    const char *desc;
+    uint8      lsb;
+    uint8      msb;
+} dml_register_view_field_def_t;
+
+typedef struct {
+    const char *name;
+    const char *desc;
+    uint64     offset;
+    uint8      size;
+    // If we get starved for space we can avoid this member by instead evilly
+    // checking that _dml_register.id.id != 0;
+    bool       _is_dml_register;
+    // TODO should we require these to be sorted by lsb?
+    // should we sort them **automatically** by lsb? Introducing a mismatch
+    // compared to what users specify is sketchy.
+    // For now, don't do either. If dev_utils.bank_regs or something requires
+    // them to be sorted, we'll revisit this.
+    uint8      num_fields;
+    const dml_register_view_field_def_t *fields;
+    // Member for aux/traitref/register/...something?
+    // No aux. Something identifying the register, though -- yes.
+    // _traitref_t? _identity_t?
+    // ...ugh. _traitref_t, unless we're willing to abuse vtables again.
+    // TODO MAN this struct is getting big...
+    _traitref_t _dml_register;
+} dml_register_view_reg_def_t;
+
+%}
+
+extern typedef struct {
+    const char *name;
+    const char *desc;
+    uint8      lsb;
+    uint8      msb;
+} dml_register_view_field_def_t;
+
+extern typedef struct {
+    const char *name;
+    const char *desc;
+    uint64     offset;
+    uint8      size;
+    bool       _is_dml_register;
+    uint8      num_fields;
+    const dml_register_view_field_def_t *fields;
+    register_for_custom_register_view _dml_register;
+} dml_register_view_reg_def_t;
+
+// TODO: Can be augmented with e.g. field_bits. For now just the same
+typedef dml_register_view_reg_def_t register_view_reg_t;
+// TODO: Can be augmented with... I dunno
+typedef dml_register_view_field_def_t register_view_field_t;
+
 typedef register_view_reg_t vect register_view_reg_vect_t;
+
+// TODO We want this template; it's near-guaranteed it won't remain empty for
+// long.
+// But should we demand that people use traitrefs of it rather than that of
+// `register`?
+//
+// There are plenty of existing ways to get a hold of `register` traitrefs.
+// Requiring traitrefs of this template be used would prevent those avenues
+// from being used.
+//
+// The alternative is to build a uniq-to-vtable hashtable -- like we do for
+// layouts -- which'd make it possible to (safely) downcast a `register`
+// traitref to `register_for_custom_register_view` traitref.
+//
+template register_for_custom_register_view is register {
+}
 
 template _custom_register_view_layout_callbacks is (destroy,
                                                     objects_finalized) {
@@ -3229,6 +3309,14 @@ template _custom_register_view_layout_callbacks is (destroy,
 
     shared method destroy() {
         _layout._register_view_layout_invalidate();
+        local char **_name_bufs = _layout._register_view_name_bufs;
+        local char **_desc_bufs = _layout._register_view_desc_bufs;
+        for (local uint32 i = 0; i < 65; ++i) {
+            MM_FREE(_name_bufs[i]);
+            MM_FREE(_desc_bufs[i]);
+            _name_bufs[i] = NULL;
+            _desc_bufs[i] = NULL;
+        }
     }
 }
 
@@ -3281,12 +3369,65 @@ template custom_register_view_layout is _custom_register_view_layout {
             .offset = def.offset,
             .size = def.size,
             .fields = fields,
-            .num_fields = def.num_fields
+            .num_fields = def.num_fields,
+            ._is_dml_register = def._is_dml_register,
+            ._dml_register = def._dml_register,
         };
 
         local uint32 reg_idx = VLEN(_regs);
         VADD(_regs, reg);
         return reg_idx;
+    }
+
+    shared method register_view_def_from_dml_register(
+        register_for_custom_register_view reg)
+        -> (dml_register_view_reg_def_t) {
+        local uint32 i = 0;
+        // TODO snprintf is slow. This doesn't really matter much as this only
+        // happens on device creation, but still.
+        local char bank_qname[256];
+        local int bank_qname_strlen = _DML_SNPRINTF(
+            bank_qname, bank_qname.len, "%s", regview_bank._qname());
+        assert bank_qname_strlen > 0;
+        local char reg_qname[256];
+        local int reg_qname_strlen = _DML_SNPRINTF(
+            reg_qname, reg_qname.len, "%s", reg._qname());
+
+        // Janky check that the passed register actually belongs to the bank
+        assert strncmp(bank_qname, reg_qname, bank_qname_strlen) == 0;
+
+        foreach f in (reg.fields) {
+            MM_FREE(_register_view_name_bufs[i + 1]);
+            MM_FREE(_register_view_desc_bufs[i + 1]);
+            _register_view_name_bufs[i + 1] =
+                MM_STRDUP(f._qname() + reg_qname_strlen + 1);
+            _register_view_desc_bufs[i + 1] = MM_STRDUP(
+                f.shown_desc ? f.shown_desc : "");
+            _register_view_fields_buf[i] = {
+                .name = _register_view_name_bufs[i + 1],
+                .desc = _register_view_desc_bufs[i + 1],
+                .msb = f.lsb + f.bitsize - 1,
+                .lsb = f.lsb,
+            };
+
+            i++;
+        }
+        MM_FREE(_register_view_name_bufs[0]);
+        MM_FREE(_register_view_desc_bufs[0]);
+        _register_view_name_bufs[0] = MM_STRDUP(reg_qname + bank_qname_strlen
+                                                + 1);
+        _register_view_desc_bufs[0] = MM_STRDUP(reg.shown_desc
+                                                ? reg.shown_desc : "");
+        return {
+            .name = _register_view_name_bufs[0],
+            .desc = _register_view_desc_bufs[0],
+            .offset = reg.offset,
+            .size = reg._size(),
+            .num_fields = i,
+            .fields = _register_view_fields_buf,
+            ._is_dml_register = true,
+            ._dml_register = reg,
+        };
     }
 
     shared method register_view_layout_ensure_constructed() {
@@ -3300,13 +3441,22 @@ template custom_register_view_layout is _custom_register_view_layout {
                                                    uint64 val) default {
         local const register_view_reg_t *reg =
             register_view_reg_from_idx(reg_idx);
-        regview_bank.set(reg->offset, reg->size, val);
+        if (!reg) return;
+        if (reg->_is_dml_register) {
+            reg->_dml_register.set(val);
+        } else {
+            regview_bank.set(reg->offset, reg->size, val);
+        }
     }
 
     shared method register_view_get_register_value(uint32 reg_idx)
                                                -> (uint64) default {
         local const register_view_reg_t *reg =
             register_view_reg_from_idx(reg_idx);
+        if (!reg) return 0;
+        if (reg->_is_dml_register) {
+            return reg->_dml_register.get();
+        }
         try {
             return regview_bank.get(reg->offset, reg->size);
         } catch {
@@ -3318,7 +3468,18 @@ template custom_register_view_layout is _custom_register_view_layout {
         // Readable bits, writable bits
         // Will automatically be masked based on field bits/reg size
         -> (uint64, uint64) default {
-        return (~0, ~0);
+        try {
+            // TODO Should we even **bother**?
+            // NOBODY is:s `read_only` on registers. `register_view_read_only`
+            // was a mistake.
+            // It'd be more useful to check per field, but even then,
+            // `read_only` is infamously restrictive to use.
+            local register_for_custom_register_view reg =
+                register_view_dml_register_from_idx(reg_idx);
+            return (~0, reg._is_read_only ? 0 : ~0);
+        } catch {
+            return (~0, ~0);
+        }
     }
 
     shared method register_view_reg_present(uint32 reg_idx, transaction_t *t)
@@ -3334,7 +3495,8 @@ template custom_register_view_layout is _custom_register_view_layout {
 
 
     shared method register_view_reg_field_bits(uint32 reg_idx) -> (uint64) {
-        local const register_view_reg_t *reg = register_view_reg_from_idx(reg_idx);
+        local const register_view_reg_t *reg = register_view_reg_from_idx(
+            reg_idx);
         assert reg != NULL;
         if (reg->num_fields == 0) {
             return (~0)[reg->size*8-1:0];
@@ -3438,9 +3600,22 @@ template custom_register_view_layout is _custom_register_view_layout {
         return &_regs[reg_idx];
     }
 
-    // shared method register_view_def_from_register(register reg) -> (register_view_reg_def_t) {
-    //     // ..
-    // }
+    shared method register_view_dml_register_from_idx(uint32 reg_idx)
+        -> (register_for_custom_register_view) throws {
+        local const register_view_reg_t *reg =
+            register_view_reg_from_idx(reg_idx);
+        if (!reg || !reg->_is_dml_register) throw;
+        return reg->_dml_register;
+    }
+
+    // Buffers used by register_view_def_from_dml_register
+    // name/desc buffers for the reg + its fields
+    // descriptions can be very long, so might as well use pointers rather
+    // than fixed-size char buffers.
+    session char *_register_view_name_bufs[65];
+    session char *_register_view_desc_bufs[65];
+    // and a buf for the field defs, of course.
+    session dml_register_view_field_def_t _register_view_fields_buf[64];
 }
 
 independent startup memoized method _custom_register_view_layout_uniq_to_vtable_ht()
@@ -3488,6 +3663,9 @@ template custom_register_view_with_layouts is bank {
             }
         }
     }
+
+
+    // TODO `in each (register) { is register_for_custom_register_view; }`?
 
     shared method register_view_layout(transaction_t *t)
                                    -> (custom_register_view_layout);
@@ -4718,6 +4896,9 @@ header %{
     #define _DML_SNPRINTF snprintf
 %}
 extern int _DML_SNPRINTF(char *dest, size_t size, const char *format, ...);
+
+// People are more sane when it comes to strncmp, thankfully
+extern int strncmp(const char *s1, const char *s2, size_t n);
 
 template _qname {
     shared method _qname() -> (const char *) {

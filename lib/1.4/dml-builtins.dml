@@ -180,6 +180,8 @@ extern void _callback_after_write(conf_object_t *bank,
 extern void _cancel_simple_events(conf_object_t *obj, _identity_t id);
 extern void _register_attributes(conf_object_t *obj, _identity_t id);
 
+extern void FATAL_ERROR(const char *fmt, ...);
+
 /**
 # Libraries and Built-ins
 
@@ -3073,11 +3075,12 @@ transaction\_t \*t) -&gt; (uint64 readable, uint64 writable)</small>
 
 Returns bitmasks of the bits of register `reg_idx` that are readable and
 writable, respectively, when the bank is accessed as described by `t`. Bits
-beyond the size of the register are ignored.
+beyond the size of the register are ignored, and if the register has fields
+then bits beyond those covered by the fields are ignored.
 
 The default implementation reports all bits as readable and writable, except if
 the register is associated with a DML register instantiating
-[`read_only`](utility.html#read-only) if so, the bits will only be reported as
+[`read_only`](utility.html#read_only); if so, the bits will only be reported as
 being readable.
 
 A register with no writable bits when `t` is NULL is reported as read-only by
@@ -3132,27 +3135,28 @@ uint32 num\_regs)</small>
 Non-overridable. Returns the array of all registers, in index order, together
 with its length. `register_view_reg_t` has the same members as
 `dml_register_view_reg_def_t`.
+
+May not be called from `calculate_register_view_layout`.
 </dd><dt>
 
 <small>register\_view\_reg\_from\_idx(uint32 reg\_idx) -&gt;
-(const register\_view\_reg\_t \*)</small>
+(register\_view\_reg\_t) throws</small>
 </dt><dd>
 
-Non-overridable. Returns the register with index `reg_idx`, or NULL if there
+Non-overridable. Returns the register with index `reg_idx`. Throws if there
 is no such register.
+
+</dd><dt>
 
 <small>register\_view\_dml\_register\_from\_idx(uint32 reg\_idx) -&gt;
 (register_for_custom_register_view) throws</small>
+</dt><dd>
 
 Non-overridable. Returns the DML register associated with the register
 at index `reg_idx`; this is the case if it was defined via
 `register_view_def_from_dml_register`.
 
 Throws if the index is not associated with a DML register.
-</dt><dd>
-
-Non-overridable. Returns the register with index `reg_idx`, or NULL if there
-is no such register.
 </dd></dl>
 
 ### custom\_register\_view\_with\_layouts
@@ -3304,7 +3308,7 @@ template _custom_register_view_layout_callbacks is (destroy,
     param _layout = cast(parent, custom_register_view_layout);
 
     shared method objects_finalized() {
-        _layout.register_view_layout_ensure_constructed();
+        _layout.register_view_layout_ensure_calculated();
     }
 
     shared method destroy() {
@@ -3320,6 +3324,10 @@ template _custom_register_view_layout_callbacks is (destroy,
     }
 }
 
+param _CUSTOM_REGISTER_VIEW_NOT_CALCULATED = 0;
+param _CUSTOM_REGISTER_VIEW_CALCULATING    = 1;
+param _CUSTOM_REGISTER_VIEW_CALCULATED     = 2;
+
 template _custom_register_view_layout is desc { }
 template custom_register_view_layout is _custom_register_view_layout {
     in each (_custom_register_view_layout) {
@@ -3334,7 +3342,8 @@ template custom_register_view_layout is _custom_register_view_layout {
     param regview_bank default cast(bank, custom_register_view_with_layouts);
 
     session register_view_reg_vect_t _regs;
-    session bool _regs_calculated;
+    session int _regs_calculation_status =
+        _CUSTOM_REGISTER_VIEW_NOT_CALCULATED;
 
     /* **API** */
     // TODO: Indie method? Layouts should always remain consistent...
@@ -3343,7 +3352,7 @@ template custom_register_view_layout is _custom_register_view_layout {
 
     shared method add_register_view_reg_def(dml_register_view_reg_def_t def)
                                         -> (uint32) {
-        assert !_regs_calculated;
+        assert _regs_calculation_status == _CUSTOM_REGISTER_VIEW_CALCULATING;
         local register_view_field_t *fields
             = new register_view_field_t[def.num_fields];
         for (local uint32 i = 0; i < def.num_fields; i++) {
@@ -3394,7 +3403,8 @@ template custom_register_view_layout is _custom_register_view_layout {
             reg_qname, reg_qname.len, "%s", reg._qname());
 
         // Janky check that the passed register actually belongs to the bank
-        assert strncmp(bank_qname, reg_qname, bank_qname_strlen) == 0;
+        assert strncmp(bank_qname, reg_qname, bank_qname_strlen) == 0
+               && reg_qname[bank_qname_strlen] == '.';
 
         foreach f in (reg.fields) {
             MM_FREE(_register_view_name_bufs[i + 1]);
@@ -3430,38 +3440,44 @@ template custom_register_view_layout is _custom_register_view_layout {
         };
     }
 
-    shared method register_view_layout_ensure_constructed() {
-        if (!_regs_calculated) {
+    shared method register_view_layout_ensure_calculated() {
+        if (_regs_calculation_status == _CUSTOM_REGISTER_VIEW_NOT_CALCULATED) {
+            _regs_calculation_status = _CUSTOM_REGISTER_VIEW_CALCULATING;
             calculate_register_view_layout();
-            _regs_calculated = true;
+            _regs_calculation_status = _CUSTOM_REGISTER_VIEW_CALCULATED;
+        } else if (_regs_calculation_status
+                   == _CUSTOM_REGISTER_VIEW_CALCULATING) {
+            FATAL_ERROR("%s: bad calculate_custom_register_view_layout() "
+                        + "implementation; it calls some method requiring "
+                        + "layout calculation to be completed.",
+                        cast(this, object)._qname());
         }
     }
 
     shared method register_view_set_register_value(uint32 reg_idx,
                                                    uint64 val) default {
-        local const register_view_reg_t *reg =
-            register_view_reg_from_idx(reg_idx);
-        if (!reg) return;
-        if (reg->_is_dml_register) {
-            reg->_dml_register.set(val);
+        local register_view_reg_t reg;
+        try {
+            reg = register_view_reg_from_idx(reg_idx);
+        } catch return;
+
+        if (reg._is_dml_register) {
+            reg._dml_register.set(val);
         } else {
-            regview_bank.set(reg->offset, reg->size, val);
+            regview_bank.set(reg.offset, reg.size, val);
         }
     }
 
     shared method register_view_get_register_value(uint32 reg_idx)
                                                -> (uint64) default {
-        local const register_view_reg_t *reg =
-            register_view_reg_from_idx(reg_idx);
-        if (!reg) return 0;
-        if (reg->_is_dml_register) {
-            return reg->_dml_register.get();
-        }
         try {
-            return regview_bank.get(reg->offset, reg->size);
-        } catch {
-            return 0;
-        }
+            local register_view_reg_t reg =
+                register_view_reg_from_idx(reg_idx);
+            if (reg._is_dml_register) {
+                return reg._dml_register.get();
+            }
+            return regview_bank.get(reg.offset, reg.size);
+        } catch return 0;
     }
     shared method register_view_reg_accessibility(uint32 reg_idx,
                                                   transaction_t *t)
@@ -3486,6 +3502,9 @@ template custom_register_view_layout is _custom_register_view_layout {
         -> (bool) default {
         local (uint64 readable, uint64 writable) =
             register_view_reg_accessibility(reg_idx, t);
+        local uint64 field_bits = register_view_reg_field_bits(reg_idx);
+        readable &= field_bits;
+        writable &= field_bits;
         return readable != 0 || writable != 0;
     }
 
@@ -3495,15 +3514,16 @@ template custom_register_view_layout is _custom_register_view_layout {
 
 
     shared method register_view_reg_field_bits(uint32 reg_idx) -> (uint64) {
-        local const register_view_reg_t *reg = register_view_reg_from_idx(
-            reg_idx);
-        assert reg != NULL;
-        if (reg->num_fields == 0) {
-            return (~0)[reg->size*8-1:0];
+        local register_view_reg_t reg;
+        try {
+            reg = register_view_reg_from_idx(reg_idx);
+        } catch return 0;
+        if (reg.num_fields == 0) {
+            return (~0)[reg.size*8-1:0];
         }
         local uint64 bits = 0;
-        for (local uint32 i = 0; i < reg->num_fields; i++) {
-            local const register_view_field_t *field = &reg->fields[i];
+        for (local uint32 i = 0; i < reg.num_fields; i++) {
+            local const register_view_field_t *field = &reg.fields[i];
             bits[field->msb:field->lsb] = ~0;
         }
         return bits;
@@ -3512,6 +3532,11 @@ template custom_register_view_layout is _custom_register_view_layout {
     // SHOULD invalidation even be supported (outside of device destruction)?
     // The point of layouts is to make invalidation unnecessary...
     shared method _register_view_layout_invalidate() {
+        if (_regs_calculation_status == _CUSTOM_REGISTER_VIEW_CALCULATING) {
+            log error: "_register_view_layout_invalidate() may not be called "
+                     + "from calculate_register_view_layout()";
+            return;
+        }
         local uint32 num_regs = VLEN(_regs);
         for (local uint32 i = 0; i < num_regs; i++) {
             local register_view_reg_t *reg = &_regs[i];
@@ -3525,12 +3550,12 @@ template custom_register_view_layout is _custom_register_view_layout {
             MM_FREE(cast(reg->desc, void *));
         }
         VFREE(_regs);
-        _regs_calculated = false;
+        _regs_calculation_status = _CUSTOM_REGISTER_VIEW_NOT_CALCULATED;
     }
 
     shared method register_view_regs()
         -> (const register_view_reg_t *, uint32) {
-        register_view_layout_ensure_constructed();
+        register_view_layout_ensure_calculated();
         return (VVEC(_regs), VLEN(_regs));
     }
 
@@ -3559,7 +3584,7 @@ template custom_register_view_layout is _custom_register_view_layout {
     // We shouldn't make this overridable. Should we...?
     shared method register_view_register_info(uint32 reg_idx)
                                           -> (attr_value_t) {
-        register_view_layout_ensure_constructed();
+        register_view_layout_ensure_calculated();
         if (reg_idx >= VLEN(_regs)) return SIM_make_attr_nil();
 
         local const register_view_reg_t *reg_spec = &_regs[reg_idx];
@@ -3594,18 +3619,21 @@ template custom_register_view_layout is _custom_register_view_layout {
     }
 
     shared method register_view_reg_from_idx(uint32 reg_idx)
-                                         -> (const register_view_reg_t *) {
-        register_view_layout_ensure_constructed();
-        if (reg_idx >= VLEN(_regs)) return NULL;
-        return &_regs[reg_idx];
+                                         -> (register_view_reg_t) throws {
+        // ad-hoc permit this being called during calculation
+        if (_regs_calculation_status == _CUSTOM_REGISTER_VIEW_NOT_CALCULATED) {
+            register_view_layout_ensure_calculated();
+        }
+
+        if (reg_idx >= VLEN(_regs)) throw;
+        return _regs[reg_idx];
     }
 
     shared method register_view_dml_register_from_idx(uint32 reg_idx)
         -> (register_for_custom_register_view) throws {
-        local const register_view_reg_t *reg =
-            register_view_reg_from_idx(reg_idx);
-        if (!reg || !reg->_is_dml_register) throw;
-        return reg->_dml_register;
+        local register_view_reg_t reg = register_view_reg_from_idx(reg_idx);
+        if (!reg._is_dml_register) throw;
+        return reg._dml_register;
     }
 
     // Buffers used by register_view_def_from_dml_register
@@ -3685,8 +3713,7 @@ template custom_register_view_with_layouts is bank {
         };
 
         try {
-            local const ht_int_table_t *ht =
-                _custom_register_view_layout_uniq_to_vtable_ht();
+            local const ht_int_table_t *ht = _custom_register_view_layout_uniq_to_vtable_ht();
             local void *vtable = ht_lookup_int(ht, id.id);
             if (vtable == NULL) throw;
             local _traitref_t tref = { .id = id, .trait = vtable };
@@ -3696,7 +3723,7 @@ template custom_register_view_with_layouts is bank {
             return l;
         } catch {
             log spec_viol: "register_view_via_transaction: invalid layout_key "
-                         + "%d", layout_key;
+                         + "%#x", layout_key;
             throw;
         }
     }
@@ -3709,6 +3736,7 @@ template custom_register_view_with_layouts is bank {
         } catch {
             return 0;
         }
+        l.register_view_layout_ensure_calculated();
         local (uint64 readable, uint64 _) = l.register_view_reg_accessibility(
             reg, t);
         return readable & l.register_view_reg_field_bits(reg);
@@ -3722,6 +3750,7 @@ template custom_register_view_with_layouts is bank {
         } catch {
             return 0;
         }
+        l.register_view_layout_ensure_calculated();
         local (uint64 _, uint64 writable) = l.register_view_reg_accessibility(
             reg, t);
         return writable & l.register_view_reg_field_bits(reg);
@@ -3735,6 +3764,7 @@ template custom_register_view_with_layouts is bank {
         } catch {
             return false;
         }
+        l.register_view_layout_ensure_calculated();
         return l.register_view_reg_present(reg, t);
     }
 
@@ -3746,6 +3776,7 @@ template custom_register_view_with_layouts is bank {
             return 0;
         }
         local uint32 count;
+        // calls register_view_layout_ensure_calculated();
         (_, count) = l.register_view_regs();
         return count;
     }
@@ -3758,6 +3789,7 @@ template custom_register_view_with_layouts is bank {
         } catch {
             return 0;
         }
+        l.register_view_layout_ensure_calculated();
         return l.register_view_get_register_value(reg);
     }
 
@@ -3769,6 +3801,7 @@ template custom_register_view_with_layouts is bank {
         } catch {
             return;
         }
+        l.register_view_layout_ensure_calculated();
         l.register_view_set_register_value(reg, val);
     }
 
@@ -3779,6 +3812,7 @@ template custom_register_view_with_layouts is bank {
         } catch {
             return SIM_make_attr_nil();
         }
+        // calls register_view_layout_ensure_calculated();
         return l.register_view_register_names();
     }
 
@@ -3789,6 +3823,7 @@ template custom_register_view_with_layouts is bank {
         } catch {
             return SIM_make_attr_nil();
         }
+        // calls register_view_layout_ensure_calculated();
         return l.register_view_register_offsets();
     }
 
@@ -3800,6 +3835,7 @@ template custom_register_view_with_layouts is bank {
         } catch {
             return SIM_make_attr_nil();
         }
+        // calls register_view_layout_ensure_calculated();
         return l.register_view_register_info(reg);
     }
 
@@ -3816,41 +3852,53 @@ template custom_register_view_with_layouts is bank {
         }
 
         method number_of_registers() -> (uint32) {
+            local custom_register_view_layout l = register_view_layout(NULL);
             local uint32 count;
-            (_, count) = register_view_layout(NULL).register_view_regs();
+            // calls register_view_layout_ensure_calculated();
+            (_, count) = l.register_view_regs();
             return count;
         }
 
         method register_info(uint32 idx) -> (attr_value_t) {
-            return register_view_layout(NULL).register_view_register_info(idx);
+            local custom_register_view_layout l = register_view_layout(NULL);
+            // calls register_view_layout_ensure_calculated();
+            return l.register_view_register_info(idx);
         }
 
         method get_register_value(uint32 reg) -> (uint64) {
-            return register_view_layout(NULL).register_view_get_register_value(
-                reg);
+            local custom_register_view_layout l = register_view_layout(NULL);
+            l.register_view_layout_ensure_calculated();
+            return l.register_view_get_register_value(reg);
         }
 
         method set_register_value(uint32 reg, uint64 val) {
-            register_view_layout(NULL).register_view_set_register_value(
-                reg, val);
+            local custom_register_view_layout l = register_view_layout(NULL);
+            l.register_view_layout_ensure_calculated();
+            l.register_view_set_register_value(reg, val);
         }
     }
 
     implement register_view_read_only {
         method is_read_only(uint32 reg) -> (bool) {
-            local (uint64 _, uint64 writable) = register_view_layout(NULL)
-                .register_view_reg_accessibility(reg, NULL);
-            return writable == 0;
+            local custom_register_view_layout l = register_view_layout(NULL);
+            l.register_view_layout_ensure_calculated();
+            local (uint64 _, uint64 writable) =
+                l.register_view_reg_accessibility(reg, NULL);
+            return (writable & l.register_view_reg_field_bits(reg)) == 0;
         }
     }
 
     implement register_view_catalog {
         method register_names() -> (attr_value_t) {
-            return register_view_layout(NULL).register_view_register_names();
+            local custom_register_view_layout l = register_view_layout(NULL);
+            // calls register_view_layout_ensure_calculated();
+            return l.register_view_register_names();
         }
 
         method register_offsets() -> (attr_value_t) {
-            return register_view_layout(NULL).register_view_register_offsets();
+            local custom_register_view_layout l = register_view_layout(NULL);
+            // calls register_view_layout_ensure_calculated();
+            return l.register_view_register_offsets();
         }
     }
 

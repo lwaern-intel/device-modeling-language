@@ -1,0 +1,15 @@
+/*
+  © 2026 Intel Corporation
+  SPDX-License-Identifier: MPL-2.0
+*/
+dml 1.4;
+
+device test;
+
+/// ERROR EERRSTMT dml-builtins.dml
+bank b is custom_register_view {
+    method calculate_register_view_layout() {}
+    group l is custom_register_view_layout {
+        method calculate_register_view_layout() {}
+    }
+}

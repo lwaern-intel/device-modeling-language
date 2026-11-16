@@ -6,6 +6,8 @@ dml 1.4;
 
 device test;
 
+import "utility.dml";
+
 header %{
 
 static const dml_register_view_reg_def_t regs[] = {
@@ -44,6 +46,15 @@ static const dml_register_view_reg_def_t regs[] = {
             }
         }
     },
+    // Not backed by any DML register
+    {
+        .name = "hole",
+        .desc = NULL,
+        .offset = 0x1000,
+        .size = 4,
+        .num_fields = 0,
+        .fields = NULL
+    },
 };
 
 static const uint32 regs_size = sizeof(regs)/sizeof(regs[0]);
@@ -53,13 +64,208 @@ static const uint32 regs_size = sizeof(regs)/sizeof(regs[0]);
 extern const dml_register_view_reg_def_t *regs;
 extern const uint32 regs_size;
 
-bank single_layout is custom_register_view {
-    register block[i < 256] size 8 @ i*8;
+// Number of times each layout's calculate_register_view_layout has been
+// called; indexed as: single, multi.lay_a, multi.lay_b[0..1], ext_layout
+session uint64 calc_count[5];
+attribute calc_counts is (pseudo_attr, read_only_attr) {
+    param type = "[i{5}]";
+    method get() -> (attr_value_t) {
+        local attr_value_t ret = SIM_alloc_attr_list(5);
+        for (local int i = 0; i < 5; i++)
+            SIM_attr_list_set_item(&ret, i,
+                                   SIM_make_attr_uint64(calc_count[i]));
+        return ret;
+    }
+}
+
+// Number of registers of multi.lay_a, as seen before objects_finalized
+session uint32 early_num_regs;
+attribute early_num_regs_attr is (pseudo_attr, read_only_attr) {
+    param type = "i";
+    method get() -> (attr_value_t) {
+        return SIM_make_attr_uint64(early_num_regs);
+    }
+}
+
+template dml_reg_adder is custom_register_view_layout {
+    // Adds the definition of a DML register to the layout
+    method add_dml_reg(register_for_custom_register_view reg) -> (uint32) {
+        return add_register_view_reg_def(
+            register_view_def_from_dml_register(reg));
+    }
+}
+
+is post_init;
+method post_init() {
+    // Querying the layout before objects_finalized constructs it early
+    (_, early_num_regs) = multi.lay_a.register_view_regs();
+}
+
+bank single is (custom_register_view, dml_reg_adder) {
+    param desc = "single-layout bank";
+
+    register block[i < 4] size 4 @ i * 4;
+
+    register ctrl size 4 @ 0x400 is register_for_custom_register_view {
+        param desc = "Control";
+        field en @ [0] { param desc = "Enable"; }
+        field mode @ [7:4];
+    }
+    register status size 2 @ 0x404
+        is (register_for_custom_register_view, read_only) {
+        field ready @ [0];
+    }
+    register arr[i < 2] size 1 @ 0x408 + i
+        is register_for_custom_register_view;
+    register renamed size 4 @ 0x40c is register_for_custom_register_view {
+        field a @ [3:0];
+    }
+
+    param ctrl_idx = 3;
+    param arr1_idx = 6;
+    param secret_idx = 8;
 
     method calculate_register_view_layout() {
+        ++calc_count[0];
         for (local uint32 i = 0; i < regs_size; i++) {
             local uint32 idx = add_register_view_reg_def(regs[i]);
             assert idx == i;
         }
+        // Each call to register_view_def_from_dml_register invalidates the
+        // previously returned definition, so this also checks that
+        // add_register_view_reg_def copies its argument
+        assert add_dml_reg(
+            cast(ctrl, register_for_custom_register_view)) == ctrl_idx;
+        assert add_dml_reg(
+            cast(status, register_for_custom_register_view)) == ctrl_idx + 1;
+        assert add_dml_reg(
+            cast(arr[0], register_for_custom_register_view)) == arr1_idx - 1;
+        assert add_dml_reg(
+            cast(arr[1], register_for_custom_register_view)) == arr1_idx;
+
+        // Customized definition, still associated with 'renamed'
+        local dml_register_view_reg_def_t def =
+            register_view_def_from_dml_register(
+                cast(renamed, register_for_custom_register_view));
+        def.name = "alias";
+        def.desc = "Aliased";
+        def.offset = 0x500;
+        cast(def.fields, dml_register_view_field_def_t *)[0].msb = 7;
+        add_register_view_reg_def(def);
+
+        local dml_register_view_reg_def_t secret = {
+            .name = "secret",
+            .desc = NULL,
+            .offset = 0x10,
+            .size = 4,
+            .num_fields = 0,
+            .fields = NULL,
+            ...
+        };
+        assert add_register_view_reg_def(secret) == secret_idx;
+    }
+
+    // 'secret' is only accessible, and thus present, for accesses initiated
+    // by the device itself. 'ctrl' has restricted accessibility for accesses
+    // by any other initiator.
+    method register_view_reg_accessibility(uint32 reg_idx, transaction_t *t)
+        -> (uint64, uint64) {
+        local bool by_dev =
+            t != NULL && SIM_transaction_initiator(t) == dev.obj;
+        if (reg_idx == secret_idx) {
+            if (by_dev) {
+                return (~0, ~0);
+            }
+            return (0, 0);
+        }
+        if (reg_idx == ctrl_idx && t != NULL && !by_dev) {
+            return (0xf0, 0x0f);
+        }
+        return default(reg_idx, t);
+    }
+
+    // arr[1] is not present for write accesses, despite being accessible
+    method register_view_reg_present(uint32 reg_idx, transaction_t *t)
+        -> (bool) {
+        if (reg_idx == arr1_idx && t != NULL && SIM_transaction_is_write(t)) {
+            return false;
+        }
+        return default(reg_idx, t);
+    }
+}
+
+bank multi is custom_register_view_with_layouts {
+    param byte_order = "big-endian";
+
+    register r[i < 4] size 4 @ i * 4 is register_for_custom_register_view;
+
+    // 0: lay_a, 1: lay_b[0], 2: lay_b[1], 3: ext_layout
+    attribute mode is uint64_attr;
+
+    // Accesses initiated by the device always use lay_b[1]
+    method register_view_layout(transaction_t *t)
+        -> (custom_register_view_layout) {
+        if (t != NULL && SIM_transaction_initiator(t) == dev.obj) {
+            return cast(lay_b[1], custom_register_view_layout);
+        }
+        switch (mode.val) {
+        case 0:
+            return cast(lay_a, custom_register_view_layout);
+        case 1:
+        case 2:
+            return cast(lay_b[mode.val - 1], custom_register_view_layout);
+        default:
+            return cast(ext_layout, custom_register_view_layout);
+        }
+    }
+
+    group lay_a is dml_reg_adder {
+        method calculate_register_view_layout() {
+            ++calc_count[1];
+            assert add_dml_reg(
+                cast(r[0], register_for_custom_register_view)) == 0;
+            // Overlaps r[1]
+            local dml_register_view_reg_def_t def = {
+                .name = "a_only",
+                .desc = "Only in lay_a",
+                .offset = 4,
+                .size = 4,
+                .num_fields = 0,
+                .fields = NULL,
+                ...
+            };
+            add_register_view_reg_def(def);
+        }
+    }
+
+    group lay_b[i < 2] is custom_register_view_layout {
+        method calculate_register_view_layout() {
+            ++calc_count[2 + i];
+            local const char *names[2] = {"b0", "b1"};
+            local dml_register_view_reg_def_t def = {
+                .name = names[i],
+                .desc = NULL,
+                .offset = 8 + i * 4,
+                .size = 4,
+                .num_fields = 0,
+                .fields = NULL,
+                ...
+            };
+            add_register_view_reg_def(def);
+        }
+
+        method register_view_get_register_value(uint32 reg_idx) -> (uint64) {
+            return default(reg_idx) + 0xb000 + i;
+        }
+    }
+}
+
+// A layout of 'multi' declared outside of it
+group ext_layout is dml_reg_adder {
+    param regview_bank = cast(multi, custom_register_view_with_layouts);
+    method calculate_register_view_layout() {
+        ++calc_count[4];
+        assert add_dml_reg(
+            cast(multi.r[3], register_for_custom_register_view)) == 0;
     }
 }

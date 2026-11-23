@@ -269,3 +269,10 @@ group ext_layout is dml_reg_adder {
             cast(multi.r[3], register_for_custom_register_view)) == 0;
     }
 }
+
+// A transaction-based bank array with an empty layout
+bank tbank[i < 2] is custom_register_view {
+    param use_io_memory = false;
+    register r size 4 @ 4 is register_for_custom_register_view;
+    method calculate_register_view_layout() {}
+}

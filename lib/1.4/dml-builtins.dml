@@ -2997,6 +2997,14 @@ are given by the bank's `shown_desc`, `be_bitorder` and `byte_order`
 parameters, respectively (as with the default implementation of
 `register_view`.)
 
+A bank instantiating `custom_register_view` will, in Simics, receive a child
+configuration object (inaccessible from DML) named `model_regs`. This object
+implements the `register_view`, `register_view_read_only` and
+`register_view_catalog` interfaces as the bank would have if its register view
+were not customized; in other words, it reports the DML register and field
+objects of the bank. It also implements `transaction` or `io_memory` (whichever
+the bank implements) such that any access made to it is forwarded to the bank.
+
 The `custom_register_view` template is a specialization of
 [`custom_register_view_with_layouts`](#custom_register_view_with_layouts) that
 also instantiates
@@ -3676,14 +3684,12 @@ template custom_register_view_with_layouts is bank {
     // ... For the moment, we'll support it.
 
     param _provide_register_view = false;
-    // TODO: add DMLC magic to leverage this.
-    // Specifically, we want DMLC to add a Simics subobject 'model_regs'
-    // (NOT accessible in DML) underneath any bank instantiating
-    // 'custom_register_view_with_layouts'. 'model_regs' should implement the
-    // interfaces register_view/register_view_read_only/register_view_catalog
-    // as well as io_memory/transaction by leveraging the method definitions
-    // exposed via _dml_reg_view_implements.
-    group _dml_reg_view_implements {
+    // DMLC adds a Simics subobject 'model_regs' underneath any bank
+    // containing this group. For each subgroup, 'model_regs' implements the
+    // interface named after the subgroup, using the subgroup's methods.
+    // 'model_regs' thus offers the register view the bank would have had if
+    // it were not customized, as well as access to the bank.
+    group _default_reg_view_implements {
         group register_view is _default_register_view;
         group register_view_read_only is _default_register_view_read_only;
         group register_view_catalog is _default_register_view_catalog;
@@ -3700,6 +3706,9 @@ template custom_register_view_with_layouts is bank {
         }
     }
 
+    // 'model_regs' is reserved due to the 'model_regs' Simics subobject that
+    // will get installed to the bank
+    param model_regs = undefined;
 
     // TODO `in each (register) { is register_for_custom_register_view; }`?
 

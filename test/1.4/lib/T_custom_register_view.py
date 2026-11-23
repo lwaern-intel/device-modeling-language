@@ -181,3 +181,44 @@ expect_log(via.number_of_registers, [ids[0]], log_type='spec-viol')
 
 # Each layout is constructed exactly once
 expect_equal(obj.calc_counts, [1] * 5)
+
+# --- model_regs ---
+# Each bank gets a 'model_regs' subobject reporting the bank's DML registers,
+# regardless of customization, and forwarding accesses to the bank
+model_regs_names = ['arr[0]', 'arr[1]', 'block[0]', 'block[1]', 'block[2]',
+                    'block[3]', 'ctrl', 'renamed', 'status']
+mr = b.model_regs
+mrcat = mr.iface.register_view_catalog
+expect_equal(mrcat.register_names(), model_regs_names)
+expect_equal(mrcat.register_offsets(),
+             [0x408, 0x409, 0, 4, 8, 12, 0x400, 0x40c, 0x404])
+expect_equal(mr.iface.register_view.number_of_registers(),
+             len(model_regs_names))
+ctrl_mr = model_regs_names.index('ctrl')
+expect_equal(mr.iface.register_view.register_info(ctrl_mr),
+             ['ctrl', 'Control', 4, 0x400,
+              [['en', 'Enable', 0, 0], ['mode', '', 4, 7]], False])
+mr.iface.register_view.set_register_value(ctrl_mr, 0x10)
+expect_equal(b.ctrl, 0x10)
+expect_equal([mr.iface.register_view_read_only.is_read_only(i)
+              for i in range(len(model_regs_names))],
+             [n == 'status' for n in model_regs_names])
+expect_equal(m.model_regs.iface.register_view_catalog.register_names(),
+             ['r[0]', 'r[1]', 'r[2]', 'r[3]'])
+
+# Accesses to model_regs reach the bank, both io_memory and transaction based
+space = simics.SIM_create_object('memory-space', 'space', map=[
+    [0, mr, 0, 0, 0x1000],
+    [0x1000, obj.bank.tbank[1].model_regs, 0, 0, 0x10]])
+b.ctrl = 0x12345678
+expect_equal(space.iface.memory_space.read(None, 0x400, 4, 0),
+             (0x78, 0x56, 0x34, 0x12))
+obj.bank.tbank[1].r = 0xaabbccdd
+expect_equal(space.iface.memory_space.read(None, 0x1004, 4, 0),
+             (0xdd, 0xcc, 0xbb, 0xaa))
+for (i, tb) in enumerate(obj.bank.tbank):
+    expect_equal(tb.iface.register_view.number_of_registers(), 0)
+    expect_equal(tb.model_regs.iface.register_view_catalog.register_names(),
+                 ['r'])
+    tb.model_regs.iface.register_view.set_register_value(0, 0x100 + i)
+expect_equal([tb.r for tb in obj.bank.tbank], [0x100, 0x101])

@@ -961,6 +961,17 @@ def node_ancestors(node, since):
         yield node
         node = node.parent
 
+def model_regs_group(port):
+    if (dml.globals.dml_version != (1, 2)
+        and (dml.globals.traits['custom_register_view_with_layouts']
+             in port.traits.ancestors)):
+        return port.get_component('_default_reg_view_implements', 'group')
+
+    return None
+
+def model_regs_class_ident(port):
+    return port_class_ident(port) + '_model_regs'
+
 def generate_port_class(code, device, port):
     (port_parent, prefix, suffix) = find_port_parent(
         port, ('%d',) * port.dimensions)
@@ -972,6 +983,17 @@ def generate_port_class(code, device, port):
     doc = string_literal(get_long_doc(port))
     code.out(f'{port_class_ident(port)} = _register_port_class('
              f'"{portclass_name}", {desc}, {doc});\n')
+    if model_regs_group(port):
+        cls = model_regs_class_ident(port)
+        mr_desc = string_literal('model registers of a bank')
+        mr_doc = string_literal(
+            'A view of the parent bank that features the DML registers as '
+            + 'originally declared in the device model. '
+            + 'Accesses to this object are forwarded to the parent bank.')
+        code.out(f'{cls} = _register_port_class('
+                 f'"{portclass_name}.model_regs", {mr_desc}, {mr_doc});\n')
+        code.out(f'SIM_register_port({port_class_ident(port)}, "model_regs",'
+                 f' {cls}, {mr_desc});\n')
     port_parent_class = ('class' if port_parent.objtype == 'device'
                          else port_class_ident(port_parent))
     port_dims = port.dimensions - port_parent.dimensions
@@ -997,7 +1019,30 @@ def generate_port_classes(code, device):
             continue
         generate_port_class(code, device, port)
         add_variable_declaration(f'conf_class_t *{port_class_ident(port)}')
+        if model_regs_group(port):
+            add_variable_declaration(
+                f'conf_class_t *{model_regs_class_ident(port)}')
 
+def generate_model_regs_implements(code, device, bank):
+    '''Register the interfaces of the 'model_regs' subobject of a bank. Each
+    subgroup of the bank's _dml_reg_view_implements group implements the
+    interface named after the subgroup.'''
+    for grp in model_regs_group(bank).get_components('group'):
+        assert not grp.local_dimensions()
+        ifacetype = TNamed(f'{grp.name}_interface_t')
+        ifacetype.declaration_site = grp.site
+        ifacestruct = safe_realtype(ifacetype)
+        if not isinstance(ifacestruct, (TStruct, TExternStruct)):
+            raise EIFTYPE(grp.site, ifacetype)
+        varname = crep.cname(grp) + '_interface'
+        code.out('{\n', postindent=1)
+        code.out('static const %s = %s;\n' % (
+            ifacetype.declaration(varname),
+            interface_block(device, ifacestruct,
+                            grp.get_components('method'), PORTOBJ)))
+        code.out(f'SIM_register_interface({model_regs_class_ident(bank)}, '
+                 f'"{grp.name}", &{varname});\n')
+        code.out('}\n', preindent=-1)
 
 def generate_implements(code, device):
     for impl in device.get_recursive_components('implement'):
@@ -1005,6 +1050,12 @@ def generate_implements(code, device):
             generate_implement(code, device, impl)
         except DMLError as e:
             report(e)
+    for bank in device.get_recursive_components('bank'):
+        if bank.name is not None and model_regs_group(bank):
+            try:
+                generate_model_regs_implements(code, device, bank)
+            except DMLError as e:
+                report(e)
 
 def generate_simple_event_only_domains_funs():
     start_function_definition(
@@ -1861,12 +1912,19 @@ def generate_init_port_objs(device):
                 % (crep.cref_portobj(port, loop_indices),)
                 + ', sb_str(&portname), %d, %s);\n'
                 % (port.dimensions, index_array))
+            if model_regs_group(port):
+                out('sb_addstr(&portname, ".model_regs");\n')
+                out('_init_port_object(&_dev->obj, sb_str(&portname), '
+                    f'{port.dimensions}, {index_array});\n')
             out('sb_free(&portname);\n')
             for _ in range(port.dimensions):
                 out('}\n', preindent=-1)
         else:
             out(f'_dev->{crep.cref_portobj(port, ())} = _init_port_object('
                 f'&_dev->obj, "{portname}", 0, NULL);\n')
+            if model_regs_group(port):
+                out(f'_init_port_object(&_dev->obj, "{portname}.model_regs",'
+                    ' 0, NULL);\n')
     out('}\n', preindent=-1)
 
 def generate_init_static_vars(device):

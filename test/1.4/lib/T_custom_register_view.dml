@@ -185,10 +185,10 @@ bank single is (custom_register_view, dml_reg_adder) {
     }
 
     // arr[1] is not present for write accesses, despite being accessible
-    method register_view_reg_present(uint32 reg_idx, transaction_t *t)
-        -> (bool) {
+    method register_view_reg_presence(uint32 reg_idx, transaction_t *t)
+        -> (uint64) {
         if (reg_idx == arr1_idx && t != NULL && SIM_transaction_is_write(t)) {
-            return false;
+            return 0;
         }
         return default(reg_idx, t);
     }

@@ -3077,6 +3077,23 @@ allowed to modify the `fields` in-place). However, the caller *must not*
 `MM_FREE` or `delete` the original pointers.
 </dd><dt>
 
+<small>register\_view\_reg\_presence(uint32 reg\_idx, transaction\_t \*t)
+-&gt; (uint64)</small>
+</dt><dd>
+
+Returns a bitmask describing what parts of the register `reg_idx` is considered
+present when the bank is accessed as described by `t`. Any field covering a set
+bit of the bitmask will be considered present, and the register as a whole is
+considered present if its breadth covers any set bit of the bitmask.
+
+The default returns the bitwise OR of the readable and writable bitmasks as
+returned from `register_view_reg_accessibility`.
+
+This method only affects the `register_view_via_transaction` interface; the
+`register_view` and `register_view_catalog` interfaces always report all
+registers.
+</dd><dt>
+
 <small>register\_view\_reg\_accessibility(uint32 reg\_idx,
 transaction\_t \*t) -&gt; (uint64 readable, uint64 writable)</small>
 </dt><dd>
@@ -3093,21 +3110,6 @@ being readable.
 
 A register with no writable bits when `t` is NULL is reported as read-only by
 the `register_view_read_only` interface.
-</dd><dt>
-
-<small>register\_view\_reg\_present(uint32 reg\_idx, transaction\_t \*t)
--&gt; (bool)</small>
-</dt><dd>
-
-Returns whether register `reg_idx` is present when the bank is accessed as
-described by `t`. This allows the reported and accessible registers to be
-constrained depending on how the bank is accessed. The default implementation
-reports a register as present if any of its bits are readable or writable
-according to `register_view_reg_accessibility`.
-
-This method only affects the `register_view_via_transaction` interface; the
-`register_view` and `register_view_catalog` interfaces always report all
-registers.
 </dd><dt>
 
 <small>register\_view\_get\_register\_value(uint32 reg\_idx) -&gt;
@@ -3182,7 +3184,7 @@ depending on the access path or current device state, then prefer
 `custom_register_view`.
 
 The methods `calculate_register_view_layout`,
-`register_view_reg_accessibility`, `register_view_reg_present`,
+`register_view_reg_accessibility`, `register_view_reg_presence`,
 `register_view_get_register_value`, `register_view_set_register_value`,
 `register_view_regs` and `register_view_reg_from_idx`, instead of being
 defined in the bank, may be given multiple separate implementations by
@@ -3221,7 +3223,7 @@ Declares a layout of a bank instantiating
 [`custom_register_view_with_layouts`](#custom_register_view_with_layouts).
 Provides the methods `calculate_register_view_layout`,
 `add_register_view_reg_def`, `register_view_reg_accessibility`,
-`register_view_reg_present`, `register_view_get_register_value`,
+`register_view_reg_presence`, `register_view_get_register_value`,
 `register_view_set_register_value`, `register_view_regs` and
 `register_view_reg_from_idx`, as described for
 [`custom_register_view`](#custom_register_view). A layout may not contain
@@ -3514,14 +3516,11 @@ template custom_register_view_layout is _custom_register_view_layout {
         }
     }
 
-    shared method register_view_reg_present(uint32 reg_idx, transaction_t *t)
-        -> (bool) default {
+    shared method register_view_reg_presence(uint32 reg_idx, transaction_t *t)
+        -> (uint64) default {
         local (uint64 readable, uint64 writable) =
             register_view_reg_accessibility(reg_idx, t);
-        local uint64 field_bits = register_view_reg_field_bits(reg_idx);
-        readable &= field_bits;
-        writable &= field_bits;
-        return readable != 0 || writable != 0;
+        return readable | writable;
     }
 
     /* **Helpers** */
@@ -3774,16 +3773,17 @@ template custom_register_view_with_layouts is bank {
         return writable & l.register_view_reg_field_bits(reg);
     }
 
-    shared method _get_register_present(
-        uint64 layout_key, uint32 reg, transaction_t *t) -> (bool) {
+    shared method _get_register_presence(
+        uint64 layout_key, uint32 reg, transaction_t *t) -> (uint64) {
         local custom_register_view_layout l;
         try {
             l = _get_layout_from_key(layout_key);
         } catch {
-            return false;
+            return 0;
         }
         l.register_view_layout_ensure_calculated();
-        return l.register_view_reg_present(reg, t);
+        return l.register_view_reg_presence(reg, t)
+               & l.register_view_reg_field_bits(reg);
     }
 
     shared method _number_of_registers(uint64 layout_key) -> (uint32) {
@@ -3935,9 +3935,9 @@ template custom_register_view_with_layouts is bank {
             return parent._get_register_writable_bits(layout_key, reg, t);
         }
 
-        method get_register_present(
-            uint64 layout_key, uint32 reg, transaction_t *t) -> (bool) {
-            return parent._get_register_present(layout_key, reg, t);
+        method get_register_presence(
+            uint64 layout_key, uint32 reg, transaction_t *t) -> (uint64) {
+            return parent._get_register_presence(layout_key, reg, t);
         }
 
         method number_of_registers(uint64 layout_key) -> (uint32) {

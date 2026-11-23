@@ -85,29 +85,30 @@ via.set_register_value(single_lid, REG0, 5)
 expect_equal((b.block[0], via.get_register_value(single_lid, REG0)), (5, 5))
 
 def accessibility(reg, t):
-    return (via.get_register_present(single_lid, reg, t),
+    return (via.get_register_presence(single_lid, reg, t),
             via.get_register_readable_bits(single_lid, reg, t),
             via.get_register_writable_bits(single_lid, reg, t))
 
 # Reported bits are restricted to the register's fields, or its size if it
 # has no fields
-full4 = (True, 0xffffffff, 0xffffffff)
+full4 = (0xffffffff, 0xffffffff, 0xffffffff)
 for t in (None, t_dev, t_other):
     expect_equal(accessibility(REG0, t), full4)
     expect_equal(accessibility(REG1, t),
-                 (True, 0xffffffff000000f1, 0xffffffff000000f1))
-    expect_equal(accessibility(STATUS, t), (True, 1, 0))
-    expect_equal(accessibility(ARR0, t), (True, 0xff, 0xff))
-expect_equal(accessibility(CTRL, None), (True, 0xf1, 0xf1))
-expect_equal(accessibility(CTRL, t_dev), (True, 0xf1, 0xf1))
-expect_equal(accessibility(CTRL, t_other), (True, 0xf0, 0x01))
-# By default, a register is present iff it has accessible bits
-expect_equal(accessibility(SECRET, None), (False, 0, 0))
-expect_equal(accessibility(SECRET, t_other), (False, 0, 0))
+                 (0xffffffff000000f1, 0xffffffff000000f1, 0xffffffff000000f1))
+    expect_equal(accessibility(STATUS, t), (1, 1, 0))
+    expect_equal(accessibility(ARR0, t), (0xff, 0xff, 0xff))
+expect_equal(accessibility(CTRL, None), (0xf1, 0xf1, 0xf1))
+expect_equal(accessibility(CTRL, t_dev), (0xf1, 0xf1, 0xf1))
+expect_equal(accessibility(CTRL, t_other), (0xf1, 0xf0, 0x01))
+# By default, a register's present bits is the bitwise OR of its accessible
+# bits
+expect_equal(accessibility(SECRET, None), (0, 0, 0))
+expect_equal(accessibility(SECRET, t_other), (0, 0, 0))
 expect_equal(accessibility(SECRET, t_dev), full4)
-# register_view_reg_present can be overridden independently
-expect_equal(accessibility(ARR1, t_read), (True, 0xff, 0xff))
-expect_equal(accessibility(ARR1, t_write), (False, 0xff, 0xff))
+# register_view_reg_presence can be overridden independently
+expect_equal(accessibility(ARR1, t_read), (0xff, 0xff, 0xff))
+expect_equal(accessibility(ARR1, t_write), (0, 0xff, 0xff))
 
 # --- custom_register_view_with_layouts ---
 m = obj.bank.multi
@@ -169,7 +170,7 @@ for bad in (single_lid, 0xdeadbeef00000000):
             (mvia.register_names, [], None),
             (mvia.register_offsets, [], None),
             (mvia.register_info, [0], None),
-            (mvia.get_register_present, [0, None], False),
+            (mvia.get_register_presence, [0, None], 0),
             (mvia.get_register_readable_bits, [0, None], 0),
             (mvia.get_register_writable_bits, [0, None], 0),
             (mvia.get_register_value, [0], 0),

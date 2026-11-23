@@ -3165,6 +3165,14 @@ A variant of [`custom_register_view`](#custom_register_view) that allows the
 bank to switch between multiple different sets of registers to report, each
 called a (bank) *layout*.
 
+This is primarily meant to be used when the appearance of a bank may
+dramatically change depending on the access path or current device state, to
+the point that it may feature completely different registers depending on the
+circumstance. If the bank instead features a single, consistent set of
+registers, and only needs to limit what registers and fields may be accessed
+depending on the access path or current device state, then prefer
+`custom_register_view`.
+
 The methods `calculate_register_view_layout`,
 `register_view_reg_accessibility`, `register_view_reg_present`,
 `register_view_get_register_value`, `register_view_set_register_value`,
@@ -3180,8 +3188,8 @@ once and does not change after that.
 The set of layouts of a bank is static, but which layout is in effect may
 change dynamically, and may depend on how the bank is accessed. Each layout
 is identified through the `register_view_via_transaction` interface by an
-opaque integer ID; all methods of that interface concerning registers take
-the ID of the layout that they apply to.
+opaque integer ID; all methods of that interface concerning registers must be
+given the ID of the layout to operate against.
 
 The `custom_register_view_with_layouts` template provides the following
 method:
@@ -3713,7 +3721,8 @@ template custom_register_view_with_layouts is bank {
         };
 
         try {
-            local const ht_int_table_t *ht = _custom_register_view_layout_uniq_to_vtable_ht();
+            local const ht_int_table_t *ht =
+                _custom_register_view_layout_uniq_to_vtable_ht();
             local void *vtable = ht_lookup_int(ht, id.id);
             if (vtable == NULL) throw;
             local _traitref_t tref = { .id = id, .trait = vtable };

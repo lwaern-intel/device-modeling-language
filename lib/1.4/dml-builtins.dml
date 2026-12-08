@@ -3356,6 +3356,10 @@ template _custom_register_view_layout_callbacks is (destroy,
     param _layout = cast(parent, custom_register_view_layout);
 
     shared method objects_finalized() {
+        // TODO Erik disagrees, wants to rely on invariants. post_init
+        // good enough? Could only not be if needs to reach out to connected
+        // devices.
+        // Ah, but I forgot to bring up intra-model deps.
         _layout.register_view_layout_ensure_calculated();
     }
 
@@ -3527,6 +3531,16 @@ template custom_register_view_layout is _custom_register_view_layout {
             return regview_bank.get(reg.offset, reg.size);
         } catch return 0;
     }
+
+    // This has three possible usecases:
+    // 1. register_view_read_only. Erik corroborates that this was, indeed, a
+    //    mistake.
+    // 2. Tab-completion of write-device-reg/read-devive-reg. This is dubious
+    //    as you may want to do bad reads/writes anyway for debugging/testing purposes.
+    // 3. Dynamic extra info for print-device-reg-info. That is better served
+    //    by a dedicated string that gets dynamically calced.
+    // Its existence is not very convincing.
+    // TODO Erik agrees, murder this.
     shared method register_view_reg_accessibility(uint32 reg_idx,
                                                   transaction_t *t)
         // Readable bits, writable bits

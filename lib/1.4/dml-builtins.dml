@@ -3215,6 +3215,36 @@ described by `t`. `t` is NULL when the request is not associated with any
 particular access. The returned layout must belong to the bank. The
 `register_view`, `register_view_read_only` and `register_view_catalog`
 interfaces report the registers of the layout returned when `t` is NULL.
+</dd><dt>
+
+<small>register\_view\_access(transaction\_t \*t) -&gt; (bool,
+custom\_register\_view\_layout, uint32)</small>
+</dt><dd>
+
+Non-overridable. Tells whether `t` describes a read or write made through the
+register view of the bank, and if so, which register of which layout it is
+made to. Returns `(true, layout, idx)`, where `layout` is the layout
+identified by the atom `register_view_layout` of `t`, and `idx` is the index
+given by the atom `register_view_register` of the register in that layout, if
+`t` carries these atoms. Otherwise, returns `(false, layout, 0)`, where
+`layout` is the layout in effect for `t`.
+
+Simics adds these atoms to reads and writes of registers that it makes
+through the register view when the user has not specified any atoms of their
+own, such as those by the `read-device-reg` and `write-device-reg` commands.
+The atoms identify the register that is to be accessed by the ID of the layout
+it belongs to, and its index in that layout. It is up to the bank to take them
+into account, for example from `read` and `write` of the bank or its
+registers and fields, since the atoms that the bank would otherwise require of
+an access to the register are not present. The layout identified by the atoms
+is not necessarily the layout in effect for `t`; for example, a bank that
+forwards accesses to another bank may replace the atoms with ones identifying
+a register of a layout of the other bank.
+
+Logs an error and returns `(false, layout, 0)` if the atoms do not identify a
+register of a layout of the bank. This typically means that a transaction
+carrying the atoms was propagated to this bank from another bank without
+having had them replaced.
 </dd></dl>
 
 #### custom\_register\_view\_layout
@@ -3714,6 +3744,44 @@ template custom_register_view_with_layouts is bank {
     shared method register_view_layout(transaction_t *t)
                                    -> (custom_register_view_layout);
 
+    shared method register_view_access(transaction_t *t)
+                                   -> (bool, custom_register_view_layout,
+                                       uint32) {
+        local custom_register_view_layout in_effect = register_view_layout(t);
+        if (t == NULL) {
+            return (false, in_effect, 0);
+        }
+        local const uint64 *layout_key =
+            ATOM_transaction_register_view_layout(t);
+        local const uint64 *reg_idx =
+            ATOM_transaction_register_view_register(t);
+        if (layout_key == NULL && reg_idx == NULL) {
+            return (false, in_effect, 0);
+        }
+        if (layout_key == NULL || reg_idx == NULL) {
+            log error: "transaction has only one of the atoms "
+                + "register_view_layout and register_view_register";
+            return (false, in_effect, 0);
+        }
+        local custom_register_view_layout l;
+        try {
+            l = _find_layout_from_key(*layout_key);
+        } catch {
+            log error: "transaction identifies a register of layout %#x, "
+                + "which is not a layout of the bank; the transaction may "
+                + "have been propagated from another bank", *layout_key;
+            return (false, in_effect, 0);
+        }
+        local (const register_view_reg_t *regs, uint32 num) =
+            l.register_view_regs();
+        if (*reg_idx >= num) {
+            log error: "transaction identifies register %llu, but layout %#x "
+                + "only has %u registers", *reg_idx, *layout_key, num;
+            return (false, in_effect, 0);
+        }
+        return (true, l, *reg_idx);
+    }
+
     shared method _register_view_layout_id(transaction_t *t) -> (uint64) {
         local custom_register_view_layout curr_layout =
             register_view_layout(t);
@@ -3721,23 +3789,29 @@ template custom_register_view_with_layouts is bank {
         return _identity_to_key(tref.id);
     }
 
-    shared method _get_layout_from_key(uint64 layout_key)
+    // Throws if layout_key is not the ID of a layout of this bank
+    shared method _find_layout_from_key(uint64 layout_key)
                                    -> (custom_register_view_layout) throws {
         local _identity_t id = {
             .id = layout_key >> 32,
             .encoded_index = layout_key & 0xFFFFFFFF
         };
 
+        local const ht_int_table_t *ht =
+            _custom_register_view_layout_uniq_to_vtable_ht();
+        local void *vtable = ht_lookup_int(ht, id.id);
+        if (vtable == NULL) throw;
+        local _traitref_t tref = { .id = id, .trait = vtable };
+        local custom_register_view_layout l =
+            *cast(&tref, custom_register_view_layout *);
+        if (l.regview_bank != this) throw;
+        return l;
+    }
+
+    shared method _get_layout_from_key(uint64 layout_key)
+                                   -> (custom_register_view_layout) throws {
         try {
-            local const ht_int_table_t *ht =
-                _custom_register_view_layout_uniq_to_vtable_ht();
-            local void *vtable = ht_lookup_int(ht, id.id);
-            if (vtable == NULL) throw;
-            local _traitref_t tref = { .id = id, .trait = vtable };
-            local custom_register_view_layout l =
-                *cast(&tref, custom_register_view_layout *);
-            if (l.regview_bank != this) throw;
-            return l;
+            return _find_layout_from_key(layout_key);
         } catch {
             log spec_viol: "register_view_via_transaction: invalid layout_key "
                          + "%#x", layout_key;

@@ -223,3 +223,34 @@ for (i, tb) in enumerate(obj.bank.tbank):
                  ['r'])
     tb.model_regs.iface.register_view.set_register_value(0, 0x100 + i)
 expect_equal([tb.r for tb in obj.bank.tbank], [0x100, 0x101])
+
+# --- register_view_access ---
+acc = obj.bank.acc
+acc_layout = acc.iface.register_view_via_transaction.layout_id(None)
+multi_layout = (
+    obj.bank.multi.iface.register_view_via_transaction.layout_id(None))
+
+def access(**atoms):
+    t = simics.transaction_t(read=True, size=4, **atoms)
+    expect_equal(acc.iface.transaction.issue(t, 0), simics.Sim_PE_No_Exception)
+    return obj.access_result
+
+expect_equal(access(), [False, True, 0])
+expect_equal(access(register_view_layout=acc_layout,
+                    register_view_register=1), [True, True, 1])
+# The atoms are found in transactions that this one is chained to
+t_prev = simics.transaction_t(register_view_layout=acc_layout,
+                              register_view_register=0)
+t_chained = simics.transaction_t(read=True, size=4, prev=t_prev)
+acc.iface.transaction.issue(t_chained, 0)
+expect_equal(obj.access_result, [True, True, 0])
+
+# Mismatching or incomplete atoms are modeler errors
+for atoms in [dict(register_view_layout=multi_layout,
+                   register_view_register=0),
+              dict(register_view_layout=acc_layout,
+                   register_view_register=2),
+              dict(register_view_layout=acc_layout),
+              dict(register_view_register=0)]:
+    expect_equal(expect_log(lambda: access(**atoms), log_type='error'),
+                 [False, True, 0])

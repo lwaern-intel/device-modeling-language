@@ -276,3 +276,35 @@ bank tbank[i < 2] is custom_register_view {
     register r size 4 @ 4 is register_for_custom_register_view;
     method calculate_register_view_layout() {}
 }
+
+// The result of the last register_view_access call made by 'acc'
+session bool access_found;
+session bool access_layout_is_acc;
+session uint32 access_idx;
+attribute access_result is (pseudo_attr, read_only_attr) {
+    param type = "[bbi]";
+    method get() -> (attr_value_t) {
+        return SIM_make_attr_list(3, SIM_make_attr_boolean(access_found),
+                                  SIM_make_attr_boolean(access_layout_is_acc),
+                                  SIM_make_attr_uint64(access_idx));
+    }
+}
+
+bank acc is (custom_register_view, dml_reg_adder) {
+    param use_io_memory = false;
+    register r[i < 2] size 4 @ i * 4 is register_for_custom_register_view;
+
+    method calculate_register_view_layout() {
+        foreach r in (each register_for_custom_register_view in (this)) {
+            add_dml_reg(r);
+        }
+    }
+
+    method transaction_access(transaction_t *t, uint64 offset, void *aux)
+        -> (exception_type_t) {
+        local custom_register_view_layout l;
+        (access_found, l, access_idx) = register_view_access(t);
+        access_layout_is_acc = l == cast(acc, custom_register_view_layout);
+        return default(t, offset, aux);
+    }
+}
